@@ -48,7 +48,10 @@ def test_policy_provenance_round_trips_exports_and_project(tmp_path, corrected):
 
     store = ClusterAssignmentStore()
     store.add_result(
-        result, method_name="Voxel Correlation", run_metadata=result.metadata.to_dict()
+        result,
+        method_name="Voxel Correlation",
+        name="Voxel test",
+        run_metadata=result.metadata.to_dict(),
     )
     table_state = {
         "version": 2,
@@ -81,6 +84,7 @@ def test_real_checkboxes_default_visibility_independence_and_busy_states(tmp_pat
 
         app = QApplication.instance() or QApplication([])
         analysis = AnalysisTabWidget(_DummyViewer())
+        analysis._clustering_name_input.setText("Pearson test")
         search = SearchTabWidget()
         analysis.refresh_flatmap_coordinate_availability = lambda: None
         analysis._clustering_method_combo.setCurrentText("Voxel Correlation")

@@ -1020,148 +1020,81 @@ surfaces, and outlines.
 
 **Capability**
 
-The user can retain several named clustering results for the same neurons. A
-first run can group neurons by soma location; one soma cluster can then be
-selected and clustered by voxel correlation without removing other neurons or
-overwriting the soma assignments. One assignment is active at a time for
-filtering, colors, flatmap grouping, and Analysis heatmaps. Projects and
-Enhanced Parquet exports preserve every assignment and its run provenance.
-The Data **Cluster** filter remembers a separate selection for each assignment
-column during the session. A new column defaults to **All clusters**, which
-shows only neurons assigned in that column. **All neurons** includes unassigned
-rows; **Unclustered** can be selected separately or alongside cluster choices.
-Other Label, Tag, Set, and Manual Heatmap filters continue to intersect.
+Retain independently named clustering results for the same neurons. Queries
+refer to a particular run by stable identity, while the active assignment
+controls colors, flatmap grouping, and Analysis heatmaps. Creating or activating
+another run preserves the existing Data query. Columns are chosen individually.
 
 **Prerequisites**
 
-- Load an Allen mouse atlas and a neuron Parquet containing at least six
-  neurons with soma nodes and morphology nodes in one represented atlas region.
-- To test Flat map + Depth selected-row clustering and flatmap grouping, use a
-  version-3 Parquet with bilateral flatmap/depth columns.
-- Populate **Selected Neurons** with the full test population and leave at
-  least two neurons in each intended soma cluster.
-- To verify the large-run guard, prepare cohorts whose post-filter clustering
-  inputs contain exactly 10,000,000 and at least 10,000,001 contributing node
-  rows.
-- Start with no prior cluster assignments or record their names so the new
-  columns can be distinguished.
+- Load `isocortex_total_right_brainglobe_flatmap.parquet` and a compatible atlas.
+  Record the actual source path, atlas name/resolution, and Data cohort.
+- Choose a repeatable cohort of at least six distinct `file_id` values with
+  valid somas, including at least two neurons for each intended refinement.
+- For flatmap checks, use version-3 bilateral flatmap/depth coordinates.
+- Record existing assignment names and choose unused names for these runs.
 
 **Steps and expected results**
 
-1. **Action:** Open **Analysis** > **Clustering**, choose **CCFv3
-   Coordinates**, **Soma Location**, and the desired soma algorithm. Set
-   **Input neurons** to **Current Table**, leave the **Include** and **Exclude**
-   tabs under **Region Filters** empty, choose at least two clusters, and click
-   **Run Clustering**.
-   **Expected:** The run completes and creates a **Soma Location 1** column in
-   the Data-tab table. **Cluster assignment** selects **Soma Location 1**, and
-   every clustered neuron has an integer label. **Included regions (optional)**
-   reports **All regions (optional)**, **Excluded regions** reports **None**, and
-   all eligible somas in the Current Table cohort contribute. The cluster
-   filter, summary, rendered colors, flatmap cluster mode, and Analysis heatmap
-   cluster choices use these labels.
-2. **Action:** In **Data** > **Selected Neurons**, use **Cluster** to show one
-   soma cluster and select all of its visible rows with Ctrl+A or Cmd+A.
-   **Expected:** Only rows from that soma cluster are selected. Other neurons
-   remain in the table and retain their soma labels.
-3. **Action:** Return to **Analysis** > **Clustering**, choose **Voxel
-   Correlation**, set **Input neurons** to **Selected Rows**, select the target
-   region on the **Include** tab under **Region Filters**, and click **Run
-   Clustering**. Repeat after clicking **Clear Selection** on that tab for this
-   scope.
-   **Expected:** Only the explicitly selected neuron IDs enter the run. A new
-   **Voxel Correlation 1** column appears and becomes active. Its selected
-   neurons receive local integer labels; every neuron outside the run is blank.
-   **Soma Location 1** remains unchanged. The saved provenance records the
-   selected cohort and its parent Soma Location assignment and cluster. The
-   first run uses the selected region and dilation; the repeated run reports
-   **All regions (optional)** and uses all finite CCFv3 nodes for those rows.
-   The new active column's **Cluster** filter defaults to **All clusters**,
-   showing every assigned member of the new run rather than reusing the soma
-   column's earlier filter. Blank rows remain in the table but are hidden by
-   this default filter.
-4. **Action:** Switch **Cluster assignment** between **Soma Location 1** and
-   **Voxel Correlation 1**.
-   **Expected:** The active header, cluster filter, summary, sort target,
-   rendered colors, flatmap cluster grouping, and Analysis heatmap cluster
-   choices all follow the selected assignment. Switching does not modify any
-   saved labels. The voxel assignment's blank rows appear under
-   **Unclustered**, or together with assigned rows under **All neurons**.
-   Returning to the soma assignment restores its earlier cluster selection;
-   returning to the voxel assignment restores that column's independent
-   selection. Cluster numbers shared by the two columns never transfer a
-   filter between them.
-5. **Action:** Click **Rename...**, give the voxel assignment a descriptive
-   name, and confirm. Then create another selected-row run.
-   **Expected:** The table header and selector use the new display name while
-   the next run creates another independent column. Existing Enhanced Parquet
-   column identifiers remain stable.
-6. **Action:** Select an assignment with live run data and build its
-   dendrogram or save a single-run Analysis export.
-   **Expected:** The output uses the active run. Other assignment columns are
-   unaffected.
-7. **Action:** In **Data** > **SWC Parquet Data**, click **Save Project As...**
-   and **Export Enhanced Parquet...**. Close the session, load the saved
-   project, and then load the Enhanced Parquet separately.
-   **Expected:** Both reload paths restore every assignment name, sparse label
-   map, active assignment, palette, cohort, parent context, and run parameters.
-   Enhanced Parquet contains one nullable integer column per assignment and a
-   backward-compatible `cluster_assignment` column matching the active set.
-   After project reload, assignment-based filters, colors, flatmap grouping,
-   and heatmaps work immediately; dendrogram and distance actions report
-   **Rerun required** because matrices are not stored.
-8. **Action:** With an assignment active, click **Delete**, cancel once, then
-   confirm deletion.
-   **Expected:** Cancelling changes nothing. Confirming removes only that
-   assignment column and its saved result; no neuron rows are removed. The
-   most recently created remaining assignment becomes active.
-9. **Action:** Set **Input neurons** to **Selected Rows** with no selected
-   rows, then with exactly one selected row, and click **Run Clustering** after
-   each change. Set **Input neurons** to **Whole Parquet**, clear its **Include**
-   region selection, and try again. Repeat a valid selected-row run in **Flat
-   map + Depth** for both **Soma Location** and **Voxel Correlation** when
-   flatmap columns are available.
-   **Expected:** Empty and one-row inputs produce actionable messages and do
-   not launch a worker or create a column. Whole Parquet reports **Select at
-   least one included region** and does not run. Valid flatmap runs use exactly
-   the selected neuron IDs and create new sparse assignments like their CCFv3
-   counterparts.
-10. **Action:** Run clustering on the cohort with exactly 10,000,000 contributing
-    node rows. Then run it on the cohort with at least 10,000,001 contributing
-    rows; click **Cancel** in **Large Clustering Run**, repeat, and click
-    **Continue**.
-    **Expected:** The 10,000,000-node run starts without a warning. The larger
-    run displays its exact comma-formatted node count and defaults to **Cancel**.
-    Cancelling starts no clustering worker and creates no assignment; the
-    repeated confirmation starts the snapshotted run without changing its
-    cohort or region filter.
-11. **Action:** In **Data**, choose **Cluster: All clusters** and inspect its
-    checked cluster entries. Uncheck one cluster, restore **All clusters**, and
-    check **Unclustered** alongside it. Then choose **All neurons**. Make
-    different multi-selections in two assignment columns, switch between them,
-    and rename one column. Repeat after deleting the active column or loading
-    a different Parquet/project. If available, test a column with no assigned
-    neurons.
-    **Expected:** All clusters checks every assigned cluster and excludes blank
-    rows unless Unclustered is also checked. Unchecking a cluster restricts
-    the filter to the remaining checked groups. All neurons shows the entire
-    cohort permitted by the other filters. Each column restores its own
-    selection even when renamed. Deleting a column discards only its filter
-    history; the next active column restores its own selection. Loading a
-    source resets this temporary filter history, so restored assignments start
-    at All clusters. A column with no assigned neurons shows zero rows under
-    All clusters and never silently broadens to unassigned neurons. Before any
-    clustering is available, All neurons keeps the unclustered table visible.
+1. **Action:** In **Analysis → Clustering**, choose **Soma Location**,
+   **CCFv3 Coordinates**, **Input neurons: Current Table**, and at least two
+   requested clusters. Leave **Clustering name** empty, then enter spaces.
+   **Expected:** **Run Clustering** remains disabled for blank input and no
+   computation starts. Existing assignments remain unchanged.
+2. **Action:** Enter `Soma comparison` in **Clustering name** and click
+   **Run Clustering**. Try using the same name for another run.
+   **Expected:** The completed run creates a column named **Soma comparison**.
+   Its submitted name is retained in assignment provenance and exports. A
+   duplicate name is rejected before another computation starts.
+3. **Action:** In **Data**, click **Add rule**, choose **Field: Cluster**, select
+   **Soma comparison** as the source and **Is one of** as the condition. Open
+   **Values**, check **All clusters**, then uncheck it.
+   **Expected:** Every assigned cluster can be selected together. Unchecking
+   All clusters leaves every assigned value unchecked and displays zero
+   matches. It does not silently restore all neurons. **Unclustered** remains
+   independently selectable. **All neurons** removes that cluster condition.
+4. **Action:** Select one cluster's value and select all displayed rows with
+   Ctrl+A or Cmd+A. Return to Analysis, choose **Voxel Correlation** and
+   **Input neurons: Selected Rows**, enter `Voxel refinement`, and run.
+   **Expected:** Only the selected `file_id` values enter the refinement.
+   **Voxel refinement** is a new, initially visible sparse column. The parent
+   assignment, its selected cohort, and run parameters remain recorded. The
+   Data query still refers to **Soma comparison**.
+5. **Action:** Switch **Cluster assignment** between the two runs. Rename the
+   soma assignment with **Rename...**.
+   **Expected:** Active colors and Analysis/flatmap controls follow the active
+   run. The query retains its original source identity and membership after
+   switching or renaming, even when both runs contain the same cluster numbers.
+6. **Action:** Open **Columns** and independently toggle both named clustering
+   columns, Tags, Notes, and neuron name. Deselect every column, then restore a
+   useful selection.
+   **Expected:** The dropdown stays open across checkbox changes. Hidden
+   columns remain queryable. Hiding every column shows a Choose columns message
+   while preserving matching counts, selection, and the cohort.
+7. **Action:** Save the project and an **Enhanced Parquet**. Reload each in a
+   fresh session and inspect the query, columns, tags, and assignments.
+   **Expected:** The full saved cohort, named sparse assignments, source IDs,
+   active query, and column choices return. Runtime matrices are not required
+   for membership; matrix-dependent actions may require rerunning analysis.
+8. **Action:** Delete a run referenced by a query, cancelling once first.
+   **Expected:** Cancellation changes nothing. Confirmed deletion removes the
+   assignment and its column but no neurons. The query remains visibly invalid
+   until its missing reference is repaired or removed. Saving does not erase it.
+9. **Action:** Repeat named Soma Location and Voxel Correlation runs in
+   **Flat map + Depth**, and enter a name for every repeat. Cancel one oversized
+   run at its existing **Large Clustering Run** confirmation.
+   **Expected:** Name validation and request capture apply in both coordinate
+   spaces. Cancelled/failed runs create no assignment and release their name.
+   The existing node-count confirmation, numerical parameters, and clustering
+   algorithms retain their behavior.
 
 **Manual verification**
 
 - Status: Not run
-- Last verified: Never
-- Updated: 2026-11-12 (per-column cluster filters and All clusters default)
-- Notes: Automated checks cover assigned-only filtering, independent column
-  selections, the clustering-completion path, mouse multi-selection, renaming,
-  deletion, source reload, empty assignments, and combined row filters. The
-  complete manual workflow has not been exercised in napari.
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-02
+- Notes: Automated query, column, naming, sparse-assignment, and persistence
+  checks do not establish that this complete workflow passed in napari.
 
 ### UC-008: Create Combined, Individual, and Enhanced Neuron Heatmaps
 
@@ -1297,7 +1230,7 @@ stale files from the previous version.
    **Expected:** The project is created and the status reports **Saved project
    bundle: overwrite_test.nnproj**. **Save Project** becomes enabled and its
    tooltip identifies the new project's absolute path.
-3. **Action:** Change a table label or note, remove the saved heatmap or mask
+3. **Action:** Change a table tag or note, remove the saved heatmap or mask
    layer, create a different app-generated layer, and click **Save Project**.
    In **Overwrite Neuron Navigator Project?**, click **Cancel**.
    **Expected:** The dialog shows the exact current project path, warns that all
@@ -1326,8 +1259,9 @@ stale files from the previous version.
 
 **Manual verification**
 
-- Status: Passed
-- Last verified: 2026-08-05
+- Status: Not run
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-02
 - Notes: Verified by removing Heatmap layers. Two clusterings were retained.
 
 ### UC-010: Identify Axon Termini and Prune Neurons Lacking Them
@@ -2857,7 +2791,7 @@ of dendritic projections mislabeled as type `2` has not been quantified.
    actionable message. Changing scope clears only an active dendrite-label
    cohort restriction and asks for a new scan.
 5. **Action:** Populate the Data table with the same candidate cohort, run
-   Analysis voxel-correlation clustering with **Current Table** and matching
+   Analysis voxel-correlation clustering with an explicit **Clustering name**, **Current Table** and matching
    filters and **Nonoverlapping neurons use zero cross-product; zero-variance
    neurons excluded** checked in both tabs, and compare the reference neuron's
    exported distance row with Search.
@@ -2939,30 +2873,20 @@ of dendritic projections mislabeled as type `2` has not been quantified.
    Then click **Add All Results to Data**.
    **Expected:** New `file_id` rows are appended in ranked order without
    rendering them automatically. Existing rows are not duplicated or reset;
-   their colors, visibility, labels, notes, cluster assignments, scene state,
+   their colors, visibility, tags, notes, cluster assignments, scene state,
    and heatmap state remain intact. The status distinguishes added from
    already-present neurons.
-12. **Action:** Run a search with **Top results** set to at least 12 and confirm
-    at least 12 hits were returned. Click **Add & Annotate Search in Data**,
-    inspect **Data** in the **Label** table view, edit one non-Search tag or
-    note, and click the action again. Click the **Label** column header to
-    sort ascending, then descending; repeat annotation with that sort active.
-    Then edit two hit labels to `Sample 2` and `Sample 10` and sort again.
-    **Expected:** Available references are appended first and have Group
-    `reference` while preserving any existing Label. Hits follow in rank order,
-    have Group `search result`, and Labels `Rank 1`, `Rank 2`, and so on. Every
-    row receives separate tags for the completed scope and each active region,
-    node-type, dendrite-label, and soma-distance term; an unfiltered run receives
-    `Search filters: none`. Repeating the action replaces older `Search ` tags
-    without duplicates and preserves all other tags, notes, colors, visibility,
-    cluster assignments, scene state, and heatmap state. An active table sort
-    controls display order: ascending **Label** order is `Rank 1`, `Rank 2`,
-    through `Rank 9`, `Rank 10`, `Rank 11`, `Rank 12`; descending reverses it.
-    Re-annotation preserves the selected sort column and direction. Reference
-    rows sort by their existing labels; blank labels appear first ascending
-    and last descending. The custom labels `Sample 2` and `Sample 10` also
-    sort numerically without changing their displayed text, and
-    metadata remains attached to the same **Neuron Name** (`file_id`).
+12. **Action:** Run a search with at least 12 hits and click
+    **Add & Annotate Search in Data**. Use **Columns** to reveal Tags and Notes.
+    Edit a non-Search tag or note, sort by Tags, and repeat the action.
+    **Expected:** Available references are appended first with tag
+    `Search role: reference`. Hits gain tag `Search role: result` and rank tags
+    `Search rank: 1`, `Search rank: 2`,
+    and so on. Scope and filter tags accompany the rank. Repeating replaces
+    older `Search ` tags without duplicates and preserves unrelated tags,
+    notes, colors, visibility, assignments, and scene state. Sorting does not
+    detach metadata from the matching `file_id`. There is no Label annotation
+    column or preset table view.
 13. **Action:** With a CCFv3 result active, select several Search result rows
     and choose **Add Search
     Heatmaps** > **Scored Voxels** > **Selected Results + Reference**. Then
@@ -3027,9 +2951,10 @@ of dendritic projections mislabeled as type `2` has not been quantified.
 
 **Manual verification**
 
-- Status: Partially run — numeric ordering of similarity-search rank labels
+- Status: Not run
   in step 12 confirmed by the user.
-- Last verified: 2026-10-06 (rank-label sorting only)
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-03
 - Notes: Releases 1, 2, and 3 implemented on 2026-09-22. Automated coverage includes
   single-reference parity with Analysis, aggregate vectors and heatmaps,
   `file_id` identity and scoped candidates, filtered-out references and
@@ -3145,11 +3070,11 @@ the table cohort. Annotation actions always use **Current Table**, keyed by
     behavior, scope behavior, previews, and Data-table results retain their
     prior semantics. In a new widget session, **Node types** defaults to
     **Soma**; other node types and **All node types** remain selectable.
-12. **Action:** To label an existing cohort, load
+12. **Action:** To tag an existing cohort, load
     `isocortex_total_right_brainglobe_flatmap.parquet`, its matching regional
     profile, and `allen_mouse_25um` v1.2. Use **Atlas Regions**, **Whole Parquet**,
     **Soma**, and MOs5 (**Secondary motor area, layer 5**, ID `767`) to populate
-    Data. Record its file IDs and row count. Add an existing Label and Tag to
+    Data. Record its file IDs and row count. Add existing Tags to
     matching and nonmatching neurons and select a row for preservation checks.
     **Expected:** Data contains the MOs5 soma cohort from the simple query.
 13. **Action:** Switch to **Compound Region Query**. Set a condition to
@@ -3160,27 +3085,25 @@ the table cohort. Annotation actions always use **Current Table**, keyed by
     in Current Table**. Inspect Data, then repeat the same action.
     **Expected:** Search scope automatically becomes **Current Table** and is
     locked for annotation. All original rows stay in Data, including nonmatches.
-    Matches gain `TH termini` once; their existing Labels and Tags remain.
+    Matches gain `TH termini` once; their existing Tags remain.
     Nonmatches, row selection, colors, visibility, groups, notes, and scene
-    membership are retained. **Table view: Label** reveals the annotation
-    columns; an existing Full view is retained. The status reports matched and
+    membership are retained. The Tags column is revealed additively;
+    other choices in **Columns** are retained. The status reports matched and
     retained cohort counts. Save/reopen the project to check tag persistence.
-14. **Action:** Change **Result action** to **Set Label for matches in current
-    table**, enter a Label, and click **Label Matches in Current Table**. Try a
-    query with no matches, a blank annotation, an empty table, cancellation, and
-    a table membership change during a running query.
-    **Expected:** Label mode replaces only matched neurons' Labels; Tags and
-    other metadata remain. No matches leave the table unchanged. Blank text and
-    empty cohorts do not launch a query. Cancelled or stale-context results
-    change no rows. Changed table membership discards the annotation result and
-    asks for a new run; it cannot label a different cohort accidentally. Action,
-    text, and input IDs are captured before work starts. Choosing **Replace table
-    with matches** re-enables scope selection and restores the filtering action.
+14. **Action:** Retain **Add tag to matches in current table** and try a
+    query with no matches, blank annotation text, an empty table, cancellation,
+    and a membership change during a running query.
+    **Expected:** No matches leave the table unchanged. Blank text and empty
+    cohorts do not launch a query. Cancelled/stale results change no rows.
+    Action, text, and input IDs are captured before work starts. Choosing
+    **Replace table with matches** restores scope selection. Label is not a
+    result action.
 
 **Manual verification**
 
-- Status: Partially run
-- Last verified: 2026-10-01
+- Status: Not run
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-03
 - Notes: The core compound regional-profile workflow was exercised manually in
   napari and behaved as expected. The full set of documented cases, including
   cancellation, stale or incompatible sidecars, atlas changes, empty-table
@@ -3458,11 +3381,11 @@ create duplicates. Report selection alone does not change annotations.
    Row backgrounds follow the active theme, including after switching themes.
 10. **Action:** Select multiple report rows using the platform's multi-selection
     keys. Check the matching-neuron preview, then click **Tag Neurons in Data**.
-    **Expected:** Data opens with **Table view** set to **Label**, revealing
-    **Tags**; an existing **Full** view is retained. Each matching neuron gets
+    **Expected:** Data reveals **Tags** additively through **Columns**;
+    other column choices are retained. Each matching neuron gets
     only the tags for the selected rows it contributes to. Neurons outside the
     report cohort and non-contributors retain their previous metadata. Existing
-    Labels and Tags are preserved. Clicking the action again does not duplicate
+    Tags and other metadata are preserved. Clicking the action again does not duplicate
     tags. Save and reopen a project or enhanced Parquet to check tag persistence.
 11. **Action:** Repeat tagging with a collapsed parent, a **[direct]** row,
     laterality-specific rows, active exclusions, and a **Selected rows** cohort.
@@ -3478,7 +3401,8 @@ create duplicates. Report selection alone does not change annotations.
 **Manual verification**
 
 - Status: Not run
-- Last verified: Never
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-03
 - Added: 2026-10-27
 - Notes: The complete interactive napari workflow above has not been exercised.
   Automated tests cover cohort denominators, duplicate display identifiers,
@@ -3553,7 +3477,7 @@ first pass.
    buffers and an isolated linkage process; existing app/atlas memory is
    additional. No class labels are requested or inferred.
 2. **Action:** In this section's **Exclude Regions**, search for MOs and check
-   it, then click **Run Regional Clustering**.
+   it, then click **Run Regional Clustering** after entering a unique **Clustering name**.
    **Expected:** The profile is validated against source and atlas. MOs and its
    descendants contribute no features, including the direct MOs label. Other
    projections remain. Progress runs in the background. Memory is checked
@@ -3577,16 +3501,16 @@ first pass.
    input snapshot. Changing selection only changes the next-run cohort when
    **Cohort scope** is **Selected rows**. Named assignments appear in Data's
    existing assignment registry and cluster columns, including unassigned zeros.
-5. **Action:** Enter a descriptive group name and click **Save Neuron Group...**.
+5. **Action:** Enter a descriptive neuron-list name and click **Save & Tag Neuron List...**.
    Save a JSON file. Also use **Save Clustering Result...** to save an NPZ.
    **Expected:** JSON contains the selected cluster's `file_id` membership and
-   clustering provenance. Data's Group field is set for current matching rows;
-   Labels, Tags, Notes, and table membership are retained. NPZ contains raw
+   clustering provenance. The list name is added as a tag to current matching
+   Data rows; existing Tags, Notes, and table membership are retained. NPZ contains raw
    nonzero feature rows, file IDs, assignments, linkage, leaf order, and JSON
    provenance, including zero-feature IDs and the full original cohort. The NPZ
    can be read with `numpy.load(..., allow_pickle=False)`; no pickle is needed.
    Save/reopen a project to verify assignment settings, feature definitions,
-   cohorts, unassigned IDs, and Group metadata persist. Runtime heatmaps can be
+   cohorts, unassigned IDs, and tags persist. Runtime heatmaps can be
    regenerated from the recorded configuration; project assignment storage
    does not embed the complete runtime matrix.
 6. **Action:** Return to Region Report, collapse anatomical branches to the
@@ -3602,7 +3526,7 @@ first pass.
    intersection in an independent spot check.
    **Expected:** Reached is binary Jaccard and counts cable-only intersections.
    Termini uses reconstructed counts and cosine. Both use average linkage, and
-   feature-zero exclusions can differ by mode. Each run has a separate named
+   feature-zero exclusions can differ by mode. Each run has a separate explicitly named
    assignment with its own definitions; no measurement weighting is applied.
 8. **Action:** Select a smaller Data cohort and run using **Selected rows**.
    Exercise **Cancel Clustering** during distance computation and linkage.
@@ -3611,9 +3535,9 @@ first pass.
    the job, terminates active linkage work, cleans temporary files, and publishes
    no partial assignment. Cohort changes during a run cancel that snapshot;
    source/atlas changes discard stale results. Earlier saved assignments remain.
-9. **Action:** After completing an unlabelled run, enter the separately obtained
-   IT-like/PT-like annotations in **Data** > **Table view: Label** > **Label**,
-   then choose **Overlay Data annotations: Label** and **Refresh Overlay**.
+9. **Action:** After completing a run, enter separately obtained IT-like/PT-like
+   annotations as **Tags** in Data, using **Columns** to reveal Tags. Choose
+   **Overlay Data annotations: Tags** and **Refresh Overlay**.
    **Expected:** A categorical strip and cluster-by-annotation count table
    support inspecting agreement and unlabelled coverage. Raw feature vectors,
    distances, cluster assignments, and input settings are unchanged. No IT/PT
@@ -3625,7 +3549,8 @@ first pass.
 **Manual verification**
 
 - Status: Not run
-- Last verified: Never
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-03
 - Added: 2026-10-27
 - Notes: The MOs workflow and IT-like/PT-like overlay have not been exercised
   manually in napari. Synthetic backend and Qt checks do not establish manual
@@ -3640,357 +3565,201 @@ first pass.
   intersection semantics, grouping, exclusions, distances, zero neurons,
   cancellation, memory guards, persistence, and post hoc overlay isolation.
 
-### UC-026: Tag Selected Data Rows and Filter by Labels and Tags
+### UC-026: Tag Data Neurons and Build Queries with Chosen Columns
 
 **Capability**
 
-The **Add tags** field and **Apply to Selected Rows** button append typed tags
-to the visible highlighted rows in Data's neuron table. Enter one tag or several
-comma-separated names; whitespace is trimmed and duplicate names are ignored.
-Existing tags and other row metadata remain. Enter also applies the typed tags.
-This action always uses selected rows, independently of **Tag action scope**.
-After application, the table reveals **Tags** and reports the selected row count.
-
-The **Label** and **Tag** dropdowns above Data's neuron table show rows matching
-existing annotations. Each selector offers all values, an unannotated option,
-and the table's distinct values with cohort counts. Matching is exact and
-case-sensitive. Label, Tag, Cluster, and Manual Heatmap filters combine with
-AND. Filtering preserves `file_id` membership, annotations, and scene state.
-The Tag selector accepts several checked names. **Tag matching** supports any,
-all, or exactly those names; **Tag count** uses the neuron's complete distinct
-tag set. **Tag Tools** deletes exact names or applies colors within an explicit
-scope. Deletion retains other fields and supports one-level undo. Automatic
-colors distinguish complete tag combinations; single-color application can
-color all matching neurons together.
-
-**Tag Tools** > **Cluster Membership Tags** lets users choose a saved
-**Clustering column** and check one or more **Clusters**. **Tag Cluster Members**
-adds a separate `<column name>: Cluster <number>` tag to each matching neuron
-within **Tag action scope**. For example, selecting clusters 1 and 3 from
-`Soma Location 1` gives each neuron its own cluster's tag, rather than both
-tags. These are snapshots of membership when applied; changing assignments or
-renaming a column does not rewrite existing tags. Existing annotations remain,
-and reapplying a tag does not duplicate it.
+Find Data neurons through one structured query and choose visible columns
+independently. Tags support categorical annotation. Tag editing, deleting,
+undoing, and recoloring use explicit action scopes and preserve neuron identity.
 
 **Prerequisites**
 
-- Populate Data using the simple MOs5 soma query in UC-021, or another repeatable
-  query. Record the cohort IDs and size. Include at least one unlabelled,
-  untagged neuron, shared and distinct Labels, and neurons with several Tags.
-- Use UC-021 to tag thalamic-terminus matches `TH termini`, or add known Tags
-  through **Add tags**. Include a second tag to check exact membership.
-- For combination checks, retain an existing named cluster assignment and a
-  manual neuron heatmap with known memberships.
-- For membership tagging, retain two named clustering columns with different
-  assignments for some shared `file_id` values. Record memberships and include
-  at least one neuron unassigned in the chosen column. Counts in **Clusters**
-  refer to members in the current table, before applying the action scope.
+- Load `isocortex_total_right_brainglobe_flatmap.parquet` and its compatible
+  atlas. Populate Data using the MOs5 soma query in UC-021. Record its actual
+  source path, atlas, cohort count, and three distinct `file_id` values A/B/C.
+- Include repeated displayed neuron names across subjects when available;
+  all actions must still address the complete `file_id`.
+- Use unique test tags `ui-check-TH`, `ui-check-CP`, and `ui-check-keep`; ensure
+  no other Data row has them. Record and preserve pre-existing annotations.
+- For cluster combinations, create named assignments using UC-007 and record
+  their membership. Use a selected-row run if Unclustered coverage is needed.
 
 **Steps and expected results**
 
-1. **Action:** Open Data and inspect **Label** and **Tag** above the table.
-   **Expected:** **All labels** and **All tags** initially show the whole cohort
-   permitted by any existing row filters. Values are sorted naturally, so Rank 2
-   precedes Rank 10. Option counts refer to the full cohort, independently of
-   current filters. **Showing N of M neurons** distinguishes displayed rows
-   from table membership. The selectors remain available in every Table view.
-2. **Action:** Choose **Tag: TH termini**, then a known **Label**.
-   **Expected:** Only rows with that exact tag and Label are shown. A neuron
-   carrying several Tags matches any individually selected tag it contains.
-   Partial names and different capitalization do not match. An empty
-   intersection displays zero rows and retains the cohort. Sorting the table
-   does not expose nonmatches or hide matching file IDs.
-3. **Action:** Also choose a Cluster and Manual Heatmap filter, then click
-   **Clear Label/Tag Filters**.
-   **Expected:** All active filters intersect. Clearing Label/Tag restores
-   **All labels** and **All tags** while retaining the Cluster and Manual Heatmap
-   choices. Clearing the other filters restores the full table.
-4. **Action:** Choose **No label** and/or **No tags**. Annotate a displayed
-   neuron through an inline cell edit, compound-query action, or Region Report.
-   Remove or change the last occurrence of a selected annotation.
-   **Expected:** Options, counts, and displayed rows update after the edit.
-   A selected annotation with no remaining matches stays selected with count
-   zero; the filter never silently broadens to all neurons. New annotations
-   become available without reloading the data.
-5. **Action:** Filter by Tag, highlight the displayed rows using Cmd+A or
-   Ctrl+A, and run an analysis with **Selected rows** scope.
-   **Expected:** Only visible highlighted `file_id` values are selected for the
-   operation. Region Report's Selected rows scope follows visible selection
-   changes. A **Current Table** scope still uses the entire retained cohort.
-6. **Action:** Generate a replacement table with a simple query or click
-   **Clear Table**. Restore a project containing Labels and Tags.
-   **Expected:** Replacement and clear actions reset Label/Tag choices. Restored
-   annotations populate the selectors. Existing annotations persist through the
-   usual project/table-state mechanism; filter choices are view controls.
-7. **Action:** In Regional-Profile Clustering, select a cluster while Label or
-   Tag filtering is active.
-   **Expected:** Inspection clears row filters so all current-table cluster
-   members can be selected and passed to Region Report.
-8. **Action:** Check `TH termini` and a second existing tag in the Tag popup.
-   Switch **Tag matching** between **All checked tags**, **Any checked tag**,
-   and **Exactly these tags**. Try **Tag count: Exactly one tag** and **Two or
-   more tags**, with and without named tags checked.
-   **Expected:** All requires every checked tag and permits extra tags; Any
-   requires at least one; Exactly requires the complete tag set to equal the
-   checked set. Tag count counts all distinct names, including unchecked ones.
-   Choosing one checked tag with Exactly finds neurons carrying only that tag.
-   Mouse clicks keep the popup open; Space toggles keyboard-focused choices.
-   All tags and No tags are mutually exclusive with checked tag names.
-9. **Action:** Expand **Tag Tools**, check a tag name, and inspect the deletion
-   preview. Choose **Tag action scope: Displayed rows**, then **Delete Checked
-   Tags**. Repeat with **Selected rows** and **Entire table** on suitable data.
-   **Expected:** Only checked exact names are removed within the chosen scope.
-   Entire table includes filtered-out rows, while Selected rows uses visible
-   highlighted neurons. Other tags, Labels, Groups, Notes, colors, scene state,
-   and membership remain. A tag named `TH termini ipsilateral` is unaffected
-   when only `TH termini` is deleted. The status reports removed assignments
-   and affected neurons; filters with no remaining matches stay selected.
-10. **Action:** Add a new tag after deletion and click **Undo Tag Deletion**.
-    Then replace or clear the table, or restore a project, and inspect undo.
-    **Expected:** Undo restores the last deleted names for surviving file IDs
-    without removing newer tags or duplicating names. Replacement, clear, and
-    project restore reset this undo history, so it cannot affect another source.
-11. **Action:** With several overlapping tag sets and at least one untagged
-    neuron, choose an action scope and click **Color by Tag Combination**.
-    Inspect the legend and rendered neurons. Then filter to a chosen single
-    tag or conjunction and use **Set Color...** to apply one chosen color.
-    Cancel the color dialog once, and test a scope with no rows.
-    **Expected:** Identical complete tag sets have identical colors, regardless
-    of tag order. The palette distinguishes up to 256 tagged combinations
-    before repeating, which the completion status reports when applicable;
-    untagged neurons are gray. The legend describes the last application and
-    its counts. The palette uses the full cohort so changing scope does not
-    reshuffle group colors. Set Color changes only the scope, including all
-    tag combinations within it. Color updates follow existing neuron rendering
-    propagation, while other metadata is retained. Cancel or an empty scope
-    changes nothing. Reapply automatic colors after changing tags.
-12. **Action:** Save and reopen a project or enhanced Parquet after deleting
-    tags and applying colors.
-    **Expected:** The edited tags and per-neuron colors persist. Transient
-    search choices, deletion undo history, and the last-applied legend are view
-    state and are not required to reconstruct the saved neuron metadata.
-13. **Action:** Clear row filters, choose **Table view: Label**, sort by **Tags**,
-    and highlight two rows using the platform's multi-selection modifier.
-    Record their `file_id` values, tags, and other metadata. Enter
-    `Reviewed manually` in **Add tags**, then click **Apply to Selected Rows**.
-    Repeat the same application, then enter `Follow up, Reviewed manually` and
-    press Enter. Repeat with exactly one selected row.
-    **Expected:** Only the visible highlighted rows receive the typed tags.
-    Each name appears once, with existing tags retained. Labels, Groups, Notes,
-    colors, visibility, scene state, membership, sort direction, and selection
-    remain. The status reports the number of selected rows. New names appear
-    in the Tag selector. The input is also available in other Table views;
-    applying tags reveals the Tags column and retains an existing Full view.
-14. **Action:** Select all rows, then apply a Tag filter that hides some of them.
-    Set **Tag action scope: Entire table**, type a new tag, and apply it using
-    **Apply to Selected Rows**. Clear the filters to inspect all rows. Then
-    clear selection, and separately try empty or comma/whitespace-only input
-    with a selection. Test both the button and Enter.
-    **Expected:** Hidden rows receive no new tag even if Qt retains their
-    selection. The action scope for Tag Tools does not broaden this action.
-    Without visible selected rows or a nonempty tag, the button is disabled
-    and Enter changes nothing.
-15. **Action:** Choose **Tag: No tags**, select an untagged row, and apply
-    `Reviewed manually`. Clear the filters, save and reopen a project or
-    enhanced Parquet, and inspect the affected rows.
-    **Expected:** The newly tagged row immediately leaves the No tags view;
-    the filter remains active with updated counts. The typed tags persist
-    through save/reopen. Replacing or clearing the table, or restoring a
-    project, clears the tag input and its completion message.
-16. **Action:** Expand **Tag Tools** > **Cluster Membership Tags**, choose a
-    **Clustering column** that is not the active assignment, and check two
-    **Clusters**. Choose **Tag action scope: Entire table**, inspect the tag
-    names and affected count in the preview, and click **Tag Cluster Members**.
-    Repeat the same action.
-    **Expected:** Each matching `file_id` receives only its own cluster's tag
-    from the chosen column, such as `Soma Location 1: Cluster 3`. Nonmembers,
-    unassigned neurons, and neurons absent from the table receive no tag.
-    Existing tags, Labels, Groups, Notes, colors, visibility, scene state,
-    selection, and sort order remain. The active assignment is unchanged.
-    Duplicate applications add no duplicate names. New tags appear in the Tag
-    selector and the table reveals the Tags column.
-17. **Action:** Apply row filters and repeat with **Displayed rows**, then
-    **Selected rows**. Try no cluster selection, an empty row selection under
-    Selected rows, and clusters with no members in the chosen scope.
-    **Expected:** Only members in the explicit scope receive tags. Selected
-    rows excludes hidden rows even if Qt retains selected indexes. Entire
-    table includes hidden members. Without matching members the action is
-    disabled; it never silently broadens to all clusters or the whole table.
-18. **Action:** Switch **Clustering column**, add another clustering run,
-    rename the chosen column, or remove its last table members. Save and
-    reopen a project or enhanced Parquet after tagging.
-    **Expected:** Switching columns clears checked cluster choices. Adding a
-    new run preserves the chosen source column; renaming retains its identity
-    and updates the preview. Cluster choices and counts follow current table
-    membership, and obsolete choices are removed. Previously applied tags
-    retain their original text and persist through save/reopen. Cluster
-    selections are temporary controls and reset on table replacement or
-    project restore. With no named assignments, the single **Cluster** column
-    is supported; with no assigned members, tagging is disabled.
+1. **Action:** Open **Columns** and check **Tags** and **Notes**.
+   Independently toggle visibility, added-state, heatmap, color, neuron-name,
+   and any named clustering columns.
+   **Expected:** Checkboxes show exactly which columns are visible and the
+   dropdown stays open across changes. There is no preset Table view selector
+   and no Label or Group annotation field. Row membership and scene visibility do not
+   change with column choices.
+2. **Action:** Through Tags cells, give A `ui-check-TH, ui-check-keep`, B
+   `ui-check-CP`, and C `ui-check-TH`, retaining existing tags. In A's Notes
+   enter the unique text `review this controlled trace`.
+   **Expected:** Metadata stays attached to the right `file_id` after sorting.
+   Inline tag edits refresh the query's available values.
+3. **Action:** Click **Add rule**, select **Tags → Has any**, and check
+   `ui-check-TH` and `ui-check-CP` under **Values**. Change to **Has all**.
+   **Expected:** Has any matches A/B/C. Has all matches zero controlled rows.
+   **Has exactly** compares the neuron's complete tag set, including pre-existing
+   tags. **Is empty** reports genuinely untagged neurons; it does not mean that
+   the current selection is unrestricted.
+4. **Action:** Use **Match All rules (AND)** with a TH tag condition and a
+   **Tag count → At least** condition. Exercise **Add group**, **Any rule (OR)**,
+   **Has none**, and **Remove**.
+   **Expected:** Grouping and exclusions combine as displayed. Counts refer
+   to distinct tags. Removing one rule retains the others. Zero matches show
+   an explicit empty result without removing cohort rows.
+5. **Action:** Choose **Search in: Notes** and search for `controlled trace`.
+   Hide Notes and change other column choices. Turn **Regex** on and replace
+   the search with `^review.*trace$`. Replace it with `[` once, then correct it.
+   Choose **Tags** and try `^ui-check-(TH|CP)$`. Finally click **Clear query**.
+   **Expected:** A matches the Notes text and valid Notes pattern even while
+   Notes is hidden. The Tags pattern matches the exact controlled TH/CP tags
+   on A/B/C, intersected with the structured rules. Regex matches each tag
+   separately and ignores case. `[` shows an invalid-pattern message and zero
+   results while retaining the full cohort and query for repair. Search only
+   examines the chosen identifiers/annotations, excluding Subject, clustering
+   names, and numbers. Subject is absent from the search-field dropdown and
+   combined Identifiers and annotations search. Clear query removes every rule
+   and search term, resets Search in
+   to Neuron name / File ID and Regex to off, restores the cohort count, and
+   retains column choices.
+6. **Action:** Add Cluster conditions identifying two different named runs.
+   Change the active **Cluster assignment** below the table without changing
+   those rules. If available, add **Manual heatmap membership** and choose its
+   source.
+   **Expected:** The query's run identities remain fixed. Manual heatmap
+   membership is visible as a rule with captured source IDs. No extra hidden
+   cluster or heatmap filter changes the matching cohort.
+7. **Action:** Clear the query. Sort by Tags, select A and B, type
+   `Reviewed manually, Keep` in **Add tags**, and click **Apply to Selected Rows**.
+   Repeat using Enter. Try blank input and an empty selection.
+   **Expected:** Only selected visible rows gain tags, with no duplicates.
+   Existing Tags, Notes, colors, and assignments remain. Empty input or
+   selection starts no update. Required metadata columns are revealed without
+   replacing the user's other column choices.
+8. **Action:** Expand **Tag Tools**. Select tags under **Tags to edit**, choose
+   each **Tag action scope** in turn, and click **Delete Checked Tags**. Add a
+   different tag, then click **Undo Tag Deletion**.
+   **Expected:** **Displayed rows**, **Selected rows**, and **Entire table**
+   affect only their stated scope. Editing choices do not themselves filter
+   the table. Deletion uses exact tag names; undo restores removed tags while
+   retaining tags added since deletion. Replacing the Data cohort clears undo.
+9. **Action:** In **Cluster Membership Tags**, choose a named clustering column,
+   choose one or several clusters, and click **Tag Cluster Members**.
+   **Expected:** Matching neurons in the chosen action scope gain their own
+   `<run name>: Cluster <number>` tag. The chosen source can differ from the
+   active assignment. Other metadata and nonmembers remain unchanged. These
+   tags record membership at application time.
+10. **Action:** Use **Color by Tag Combination** and **Set Color...**, exercising
+    each action scope and cancelling the color dialog once.
+    **Expected:** Equal complete tag combinations get equal colors, untagged
+    neurons are gray, and the legend describes the last application. A chosen
+    color affects only the action scope. Cancellation changes nothing.
+11. **Action:** Save and reload a project and an Enhanced Parquet containing
+    a restrictive query, a chosen search field with Regex enabled, and some
+    hidden columns.
+    **Expected:** The entire saved Data cohort returns, including hidden and
+    unselected rows, with annotations, query, search field/pattern/mode, and
+    column choices intact. Saving while a reference is missing retains that
+    invalid definition for repair.
 
 **Manual verification**
 
 - Status: Not run
-- Last verified: Never
-- Added: 2026-10-27
-- Updated: 2026-11-12 (typed tags and cluster membership tags; manual status remains Not run)
-- Notes: Automated checks cover exact matching, empty annotations, combined
-  filters, natural sorting, duplicate display identifiers, updates and removal,
-  zero-match choices, cohort preservation, visible selection, and resets.
-  Checks also cover any/all/exact matching, distinct tag cardinality, popup
-  interactions, scoped deletion and undo, exact removal, combination colors,
-  color scope, cancellation, and table-state persistence.
-  Selected-row tagging checks cover sorted row identity, metadata preservation,
-  repeated names, comma-separated input, Enter, empty input/selection, hidden
-  rows, filter refresh, and table-state persistence.
-  Cluster membership checks cover independent saved columns, multiple clusters,
-  all action scopes, unassigned neurons, numeric `file_id` values, zero-valued
-  cluster labels, source changes, snapshots, and metadata preservation.
-  The complete manual napari workflow above has not been exercised.
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-03
+- Notes: Backend and real Qt regression checks cover identity, grouping,
+  field-specific text/regex search, column independence, tag editing, and
+  persistence. The complete
+  revised workflow still requires an actual napari session.
 
 ### UC-027: Define Live Neuron Sets and Compare Their Spatial Regions
 
 **Capability**
 
-Create named neuron sets from query-generated Tags and Label/Tag filter rules.
-Sets update with annotation edits and Data cohort changes. The Sets view shows
-each name, current neuron count, and live rule. Inspect members using existing
-Selected rows workflows, generate set heatmaps, and compare both shared neuron
-membership and spatial overlap of thresholded blurred heatmap regions.
+Save complete Data queries as named live sets, reuse sets inside queries,
+generate set heatmaps, and compare shared neurons and spatial regions.
+Membership follows the saved rule over the full Data cohort, independently
+of the query currently displayed in the table.
 
 **Prerequisites**
 
-- Load `isocortex_total_right_brainglobe_flatmap.parquet` and its matching atlas.
-  Populate Data with the MOs5 soma cohort described in UC-021; record the exact
-  source path, atlas name/resolution, cohort count, and tested `file_id` values.
-- Follow UC-021 or UC-024 to add query-derived Tags, such as `TH termini` and a
-  second regional-query tag. These are annotation rules; compartment labels
-  alone do not establish biological identity (see AGENTS.md).
-- For a controlled membership check, start with three distinct current-table
-  file IDs and record them as A, B, C. In **Table view: Label**, give A the Tags
-  `set-check-TH, set-check-CP`, B `set-check-TH`, and C `set-check-CP`.
-  Ensure no other cohort row has these two test tags. Preserve existing tags
-  when adding the test names. These controlled tags test the set logic, while
-  the region-query tags exercise the intended scientific workflow.
+- Load `isocortex_total_right_brainglobe_flatmap.parquet`, its matching atlas,
+  and the repeatable MOs5 Data cohort from UC-021. Record paths, atlas geometry,
+  cohort count, and the tested `file_id` values.
+- Choose A/B/C and unique controlled tags. Give A both `set-check-TH` and
+  `set-check-CP`, B only TH, and C only CP. Preserve other annotations and
+  ensure no other Data row has those test tags.
+- Region-query tags can additionally test a scientific workflow. Compartment
+  types alone do not establish biological identity; apply the AGENTS.md rules.
 
 **Steps and expected results**
 
-1. **Action:** In Data, choose **Table view: Sets**. Clear Label/Tag filters,
-   check `set-check-TH` in **Tag**, type `TH set` in **Set name**, and click
-   **Create Set from Filters**. Repeat for `set-check-CP`, naming it `CP set`.
-   **Expected:** Two set rows each show 2 neurons and their saved rules. A
-   belongs to both sets, B only to TH, C only to CP. Set counts evaluate the
-   entire Data cohort regardless of Cluster, Manual Heatmap, or Set filters.
-   Empty or duplicate set names produce a message without replacing a set.
-2. **Action:** Check both test tags. Try **Tag matching: All checked tags**,
-   **Any checked tag**, and **Exactly these tags**. Then choose only TH and
-   check CP under **Exclude tags**. Create a third set from that rule.
-   **Expected:** All gives A; Any gives A/B/C; Exactly gives only neurons whose
-   complete tag set equals the two checked names (A only if it has no other
-   tags). TH with CP excluded gives B. **Tag count** and Label restrictions
-   are saved too. Unchecked exclusions leave membership unrestricted.
-3. **Action:** Select `TH set`, click **Show Members**, and use an existing
-   analysis with **Selected rows** scope.
-   **Expected:** Annotation, Cluster, and Manual Heatmap filters are cleared;
-   the Set filter shows TH. A/B are visible and selected. All original cohort
-   rows remain in Data. Ordinary row filters can further narrow this view;
-   they do not alter the set rule.
-4. **Action:** Use **Load Rule into Filters** to inspect a set's rule. Edit
-   filters/name and use **Update Set from Filters**. Use **Delete Set** on the
-   temporary third set. Add TH to C, then remove it again.
-   **Expected:** Updating retains the set identifier. Deletion removes only
-   its definition. TH's count changes 2 → 3 → 2 without recreating it. A set
-   with no current members remains defined with count zero; its heatmap action
-   reports that no members are available.
-5. **Action:** Select each of TH and CP and click **Create Set Heatmap**. In
-   **Tools → Heatmap Sources**, select the two generated `Set: … Heatmap`
-   layers, choose **Create mode: Separate layers**, set **Gaussian sigma
-   (voxels): 1.00**, then click **Create Blurred Layer**.
-   **Expected:** Background heatmap creation uses all current set members,
-   independently of selected/hidden rows. Each heatmap and derived blurred
-   layer records the set name, rule, identifier, and creation-time file IDs.
-   Existing heatmap work blocks a competing request with a status message.
-6. **Action:** In **Histogram**, select each blurred layer in turn. Expand
-   **Mask Creation**, use **Separate layers**, click **Use Otsu Lower** (or
-   specify a positive **Lower bound**), leave **Use upper bound** unchecked,
-   and click **Create Mask Layer**. Record the exact thresholds and sigma.
-   **Expected:** Separate masks represent the two sets' spatial regions. The
-   displayed mask extent depends on sigma and threshold; these settings must
-   accompany any interpretation of the overlap result.
-7. **Action:** In **Tools → Neuron Set Overlap**, choose TH as **Set A**, CP as
-   **Set B**, and the corresponding masks under **Region**. Click **Compare
-   Sets**.
-   **Expected:** Neurons: A=2, B=2, intersection=1, union=3, A only=1, B only=1,
-   directional coverage=50%, Jaccard=33.33%, Dice=50%. Spatial voxels are
-   calculated independently from the masks: intersection counts voxels in both,
-   union counts voxels in either, Jaccard=intersection/union, and
-   Dice=2×intersection/(A+B). Sigma and both threshold ranges are shown.
-   **Membership only** works without masks. Empty denominators display N/A.
-8. **Action:** With both masks selected, click **Create Intersection Mask**.
-   **Expected:** A new yellow Labels layer named `Intersection: … ∩ …`
-   contains label 1 only where both masks are nonzero and label 0 elsewhere.
-   Its voxel count equals the reported spatial intersection, and it retains
-   the source spatial transform. The originals remain unchanged. Repeated
-   creation produces distinct layer names. The button is disabled until two
-   region masks are selected; a prior **Compare Sets** click is unnecessary.
-   Disjoint masks produce an empty mask and an explicit empty-intersection
-   status. The new mask is available in Regions mask queries and records both
-   source masks, set memberships, sigma, and thresholds. Query source exclusion
-   uses the union of source neurons that contributed to the two masks.
-   To check querying, open **Regions**, choose **Query source: Mask Layer**,
-   select the intersection, set **Search scope: Whole Parquet** and the desired
-   **Node types**, then click **Find Neurons in Selected Mask Layers**. Repeat
-   with **Current Table**. Results contain each matching `file_id` once, obey
-   source exclusion and node-type choices, and appear sorted by `file_id`.
-   Mask preparation and searching run in the background. A progress bar shows
-   the current phase and the status reports elapsed time and matches. Pan the
-   viewer while searching to check responsiveness. Click **Cancel Query**;
-   cancellation must leave Data unchanged. Repeat without cancelling to obtain
-   the final sorted cohort. Closing the widget cancels its active mask search;
-   changing a mask, the loaded source/atlas, or the Current Table cohort must
-   not allow an outdated result to replace Data. Broad masks should complete
-   without creating a temporary candidate table or index. Record the
-   source/cohort size and any storage failure when exercising the full dataset.
-9. **Action:** Add TH to C after creating the masks, then compare again. Also
-   test a region with a different shape or spatial transform.
-   **Expected:** Current neuron membership is reported; stale spatial results
-   display N/A with instructions to recreate the heatmap, blur, and mask.
-   Different atlas/grid/transform inputs are rejected. A combined mask from
-   different sets is not offered as a region belonging to either single set.
-   **Create Intersection Mask** rejects the same stale or incompatible inputs
-   without adding a layer.
-10. **Action:** Restore the initial annotations, regenerate if needed, save a
-   project, close and reload it. Also export/reload enhanced Parquet.
-   **Expected:** Set rules/names/identifiers survive both formats and resume
-   live evaluation. Projects additionally restore the mask arrays and their
-   source set snapshots, sigma, thresholds, and spatial transforms. Enhanced
-   Parquet preserves definitions and annotations; layer arrays are project
-   content. Removing rows changes live counts; clearing Data leaves rules
-   available with zero members. Loading a different source resets definitions.
-   Intersection masks also retain their arrays, spatial transforms, and both
-   source masks' provenance after a project reload.
+1. **Action:** Clear the Data query. Add **Tags → Has all → set-check-TH**.
+   Expand **Sets**, enter `TH set` in **Set name**, and click
+   **Create Set from Query**. Repeat for CP as `CP set`.
+   **Expected:** Each row reports two members and its complete saved query.
+   A belongs to both sets, B only TH, and C only CP. Blank or duplicate set
+   names are rejected without replacing another definition.
+2. **Action:** Select `TH set` in the Sets list and click **Show Members**.
+   Select all shown rows and use an existing **Selected Rows** analysis.
+   **Expected:** The Data query explicitly becomes membership in TH set, its
+   A/B members are displayed and selected, and all other cohort rows remain
+   loaded. Additional conditions can narrow the displayed result without
+   changing the saved TH definition.
+3. **Action:** Click **Load Query**, add a condition for a particular named
+   clustering and a search term, and save a new set. Clear the Data query,
+   then use a Set rule to query that new set.
+   **Expected:** The complete query, including its run identity and search,
+   was captured. The saved set's initial membership equals the original query
+   result; changing visible columns or the active clustering does not alter it.
+4. **Action:** Load and edit a set's query/name, then use **Update Set from Query**.
+   Try making it depend on itself, directly and through a second set. Delete a
+   referenced set and inspect its dependents.
+   **Expected:** Updates preserve stable set identity. Cycles are rejected
+   before replacing a definition. A deleted reference produces an invalid-query
+   message and no implicit expansion to all neurons. Deleting a set removes
+   its definition rather than Data rows or tags.
+5. **Action:** Add TH to C, then remove it. Hide A/B with an unrelated Data query
+   while inspecting the Sets counts.
+   **Expected:** TH membership changes 2 → 3 → 2 without recreation. Counts
+   still evaluate the entire Data cohort. Genuinely empty sets remain defined;
+   Create Set Heatmap explains when no members are available.
+6. **Action:** For TH and CP separately, select the set and click
+   **Create Set Heatmap**. In **Tools → Heatmap Sources**, create separate blurred
+   layers with **Gaussian sigma (voxels): 1.00**. In **Histogram → Mask Creation**,
+   threshold each into a separate mask, recording the exact lower/upper bounds.
+   **Expected:** Heatmaps use complete current membership, independent of row
+   selection. Each derived layer retains the set ID, definition, and creation-time
+   `file_id` values. Membership changes do not automatically rebuild old layers.
+7. **Action:** In **Tools → Neuron Set Overlap**, choose the two sets and their
+   masks and click **Compare Sets**. Also try **Membership only**.
+   **Expected:** Neuron counts are A=2, B=2, intersection=1, union=3, and one
+   exclusive member per set; Jaccard is 1/3 and Dice is 1/2. Spatial voxels are
+   measured separately from the thresholded masks and depend on sigma and both
+   thresholds. Membership-only comparison needs no masks.
+8. **Action:** Click **Create Intersection Mask**, then test disjoint masks,
+   changed set membership, a different atlas, and mismatched grids/transforms.
+   **Expected:** A new binary mask contains only shared nonzero voxels, with
+   source transforms and provenance retained. Disjoint masks produce an empty
+   mask and explicit feedback. Stale membership or incompatible spatial
+   coordinates block spatial operations and explain which layers to recreate.
+9. **Action:** Save and reload the project and repeat membership comparison.
+   **Expected:** Cohort and annotations restore before saved rules are evaluated.
+   Set IDs, queries, current counts, and dependencies return. No standalone
+   frozen-membership set type is introduced by this workflow.
 
 **Manual verification**
 
-- Status: **Not run**
-- Date recorded: **2026-11-03**
-- Updated: **2026-11-05** (bounded mask search with progress and cancellation)
-- Notes: Automated checks cover live include/exclude rules, full `file_id`
-  identity, empty/overlapping sets, table inspection and selection, heatmap →
-  blur → mask provenance, stale-mask and grid checks, and project/enhanced
-  Parquet persistence. Intersection checks cover exact shared voxels, empty
-  intersections, source preservation, query eligibility, and disabled/stale
-  input behavior. Direct Arrow scans are checked against a point-by-point
-  oracle, including batch boundaries, duplicate display IDs, upper voxel
-  boundaries, nonfinite coordinates, filters, missing statistics, and cleanup.
-  Real Qt checks cover responsiveness, progress, cancellation, late results,
-  changed inputs, and closing an active search. The supplied full-data TIFF
-  query (728,703,227 source nodes, Whole Parquet, any node, source exclusion
-  off) completed in 25.6 s at 792 MiB peak process RSS with no recorded process
-  output blocks or index files. An independent Dataset scan confirmed all
-  9,594 matching file IDs. This was a headless benchmark, not full manual
-  verification in napari. See [validation details](docs/mask_query_validation.md).
-
+- Status: Not run
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-02
+- Notes: Automated checks cover live query membership, dependencies, IDs,
+  serialization, layer snapshots, and stale-mask rejection. They do not
+  establish that this complete workflow passed in napari.
 
 ### UC-028: Register a Loaded TIF as an Atlas Query Mask
 

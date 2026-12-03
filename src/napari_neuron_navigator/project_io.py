@@ -19,6 +19,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from .cluster_assignments import ClusterAssignmentStore
+from .neuron_state import annotation_tags
 
 PROJECT_BUNDLE_FORMAT = "napari_neuron_navigator.project_bundle"
 LEGACY_PROJECT_BUNDLE_FORMAT = "napari_swc_viewer.project_bundle"
@@ -33,15 +34,11 @@ LEGACY_PROJECT_SUFFIX = ".swcv"
 PROJECT_SUFFIXES = frozenset({PROJECT_SUFFIX, LEGACY_PROJECT_SUFFIX})
 
 ENHANCED_NEURON_COLUMNS = (
-    "neuron_label",
-    "neuron_group",
     "neuron_tags_json",
     "neuron_notes",
     "cluster_assignment",
 )
 _TEXT_ENHANCED_COLUMNS = (
-    "neuron_label",
-    "neuron_group",
     "neuron_tags_json",
     "neuron_notes",
 )
@@ -152,12 +149,27 @@ def _normalise_table_state(
         return {"version": PROJECT_FORMAT_VERSION, "entries": []}
     if isinstance(table_state, Mapping):
         entries = table_state.get("entries", [])
-        return {
+        normalized = {
             **dict(table_state),
             "version": str(table_state.get("version", PROJECT_FORMAT_VERSION)),
-            "entries": list(entries) if not isinstance(entries, str) else [],
         }
-    return {"version": PROJECT_FORMAT_VERSION, "entries": list(table_state)}
+    else:
+        normalized = {"version": PROJECT_FORMAT_VERSION}
+        entries = table_state
+    if isinstance(entries, Mapping):
+        entries = entries.values()
+    normalized_entries = []
+    for entry in (() if entries is None or isinstance(entries, str) else entries):
+        if isinstance(entry, Mapping) and any(
+            key in entry for key in ("group", "neuron_group")
+        ):
+            entry = dict(entry)
+            entry["tags"] = list(annotation_tags(entry))
+            for key in ("group", "neuron_group", "neuron_tags_json"):
+                entry.pop(key, None)
+        normalized_entries.append(entry)
+    normalized["entries"] = normalized_entries
+    return normalized
 
 
 def _entry_file_id(entry: Mapping[str, Any]) -> str | None:
@@ -183,19 +195,7 @@ def _table_state_by_file_id(
 
 
 def _tags_json_from_entry(entry: Mapping[str, Any]) -> str | None:
-    if "neuron_tags_json" in entry and entry["neuron_tags_json"] not in (None, ""):
-        return str(entry["neuron_tags_json"])
-    tags = entry.get("tags", ())
-    if tags is None or tags == "":
-        return None
-    if isinstance(tags, str):
-        values = [part.strip() for part in tags.split(",") if part.strip()]
-    else:
-        try:
-            values = [str(part).strip() for part in tags if str(part).strip()]
-        except TypeError:
-            values = [str(tags).strip()]
-    return json.dumps(values, sort_keys=True)
+    return json.dumps(annotation_tags(entry), sort_keys=True)
 
 
 def _cluster_from_entry(entry: Mapping[str, Any]) -> int | None:
@@ -347,8 +347,6 @@ def _enhanced_column_values(
     values: dict[str, list[Any]] = {column: [] for column in ENHANCED_NEURON_COLUMNS}
     for file_id in file_ids:
         entry = by_file_id.get(str(file_id), {})
-        values["neuron_label"].append(entry.get("label", entry.get("neuron_label")))
-        values["neuron_group"].append(entry.get("group", entry.get("neuron_group")))
         values["neuron_tags_json"].append(_tags_json_from_entry(entry))
         values["neuron_notes"].append(entry.get("notes", entry.get("neuron_notes")))
         values["cluster_assignment"].append(
@@ -500,12 +498,6 @@ def _selected_table_rows(
         row = {
             "file_id": file_id,
             "row_order": len(rows),
-            "neuron_label": _text_or_none(
-                raw_entry.get("label", raw_entry.get("neuron_label"))
-            ),
-            "neuron_group": _text_or_none(
-                raw_entry.get("group", raw_entry.get("neuron_group"))
-            ),
             "neuron_tags_json": _tags_json_from_entry(raw_entry),
             "neuron_notes": _text_or_none(
                 raw_entry.get("notes", raw_entry.get("neuron_notes"))
@@ -536,8 +528,6 @@ def _selected_rows_arrow_table(
     data = {
         "file_id": [str(row["file_id"]) for row in rows],
         "row_order": [int(row["row_order"]) for row in rows],
-        "neuron_label": [row.get("neuron_label") for row in rows],
-        "neuron_group": [row.get("neuron_group") for row in rows],
         "neuron_tags_json": [row.get("neuron_tags_json") for row in rows],
         "neuron_notes": [row.get("neuron_notes") for row in rows],
         "cluster_assignment": [row.get("cluster_assignment") for row in rows],
@@ -547,8 +537,6 @@ def _selected_rows_arrow_table(
     schema_fields = [
         ("file_id", pa.string()),
         ("row_order", pa.int32()),
-        ("neuron_label", pa.string()),
-        ("neuron_group", pa.string()),
         ("neuron_tags_json", pa.string()),
         ("neuron_notes", pa.string()),
         ("cluster_assignment", pa.int32()),
@@ -747,6 +735,8 @@ def _table_state_from_enhanced_columns(
         None,
     )
     available = [column for column in ENHANCED_NEURON_COLUMNS if column in schema.names]
+    if "neuron_group" in schema.names:
+        available.append("neuron_group")
     if legacy_cluster_column == "cluster_id":
         available.append("cluster_id")
     if not available or "file_id" not in schema.names:
@@ -757,7 +747,7 @@ def _table_state_from_enhanced_columns(
         select_parts.append("MAX(CAST(subject AS VARCHAR)) AS subject")
     else:
         select_parts.append("NULL AS subject")
-    for column in _TEXT_ENHANCED_COLUMNS:
+    for column in (*_TEXT_ENHANCED_COLUMNS, "neuron_group"):
         if column in schema.names:
             select_parts.append(f"MAX(CAST({column} AS VARCHAR)) AS {column}")
         else:
@@ -801,9 +791,7 @@ def _table_state_from_enhanced_columns(
             {
                 "file_id": row.get("file_id"),
                 "subject": row.get("subject") or "",
-                "label": row.get("neuron_label") or "",
-                "group": row.get("neuron_group") or "",
-                "tags": tags,
+                "tags": list(annotation_tags({"tags": tags, "neuron_group": row.get("neuron_group")})),
                 "notes": row.get("neuron_notes") or "",
                 "cluster_id": None if cluster is None else int(cluster),
             }

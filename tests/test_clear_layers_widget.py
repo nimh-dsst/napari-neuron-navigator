@@ -51,7 +51,7 @@ def scene_owner(qt_app, viewer_model, monkeypatch):
     table = owner._neuron_table
     table.populate(file_ids)
     table.apply_metadata_updates(
-        {fid: NeuronMetadataUpdate(label="Keep", tags=("Keep",)) for fid in file_ids}
+        {fid: NeuronMetadataUpdate(tags=("Keep",)) for fid in file_ids}
     )
     owner._render_mode_combo.setCurrentText("Both")
     owner._scene_render_modes = dict(zip(file_ids, ("full", "soma", "traces")))

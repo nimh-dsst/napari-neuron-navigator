@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from brainglobe_atlasapi import BrainGlobeAtlas
 from napari.utils.notifications import show_info, show_warning
-from qtpy.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
+from qtpy.QtCore import QEvent, QObject, Qt, QThread, QTimer
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -432,270 +432,6 @@ def _heatmap_contrast_limits(volume: np.ndarray) -> tuple[float, float]:
     if not np.isfinite(upper) or upper <= 0.0:
         return (0.0, 1.0)
     return (0.0, upper)
-
-
-class _ClusterFilterComboBox(QComboBox):
-    """Compact checkable cluster filter for the Data tab."""
-
-    selection_changed = Signal(object)
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self._updating = False
-        self._available_cluster_ids: tuple[int, ...] = ()
-        self._has_unclustered_option = False
-        self.setEditable(True)
-        line_edit = self.lineEdit()
-        if line_edit is not None:
-            line_edit.setReadOnly(True)
-            line_edit.setText("All neurons")
-        view = self.view()
-        viewport = view.viewport()
-        if viewport is not None:
-            viewport.installEventFilter(self)
-        else:
-            view.pressed.connect(self._on_item_pressed)
-        self.activated.connect(self._restore_display_text)
-
-    def set_cluster_options(
-        self,
-        cluster_ids: list[int] | tuple[int, ...],
-        *,
-        include_unclustered: bool,
-        selection: ClusterFilterSelection | None = None,
-    ) -> None:
-        """Populate the dropdown while preserving a valid selection."""
-        available_ids = tuple(sorted(int(cluster_id) for cluster_id in cluster_ids))
-        available_set = set(available_ids)
-        self._available_cluster_ids = available_ids
-        self._has_unclustered_option = bool(include_unclustered)
-
-        selected = (
-            selection
-            if selection is not None
-            else ClusterFilterSelection(all_clusters=True)
-        )
-        if not selected.is_all:
-            selected = ClusterFilterSelection(
-                selected.cluster_ids & available_set,
-                selected.include_unclustered and include_unclustered,
-                all_clusters=selected.all_clusters,
-            )
-            if selected.is_all:
-                selected = ClusterFilterSelection(all_clusters=True)
-
-        signals_blocked = self.blockSignals(True)
-        self._updating = True
-        try:
-            self.clear()
-            all_checked = selected.is_all
-            self._add_check_item(
-                "All neurons",
-                _CLUSTER_FILTER_ALL,
-                checked=all_checked,
-            )
-            self._add_check_item(
-                "All clusters",
-                _CLUSTER_FILTER_ALL_CLUSTERS,
-                checked=selected.all_clusters,
-            )
-            if include_unclustered:
-                self._add_check_item(
-                    "Unclustered",
-                    _CLUSTER_FILTER_UNCLUSTERED,
-                    checked=selected.include_unclustered,
-                )
-            for cluster_id in available_ids:
-                self._add_check_item(
-                    f"Cluster {cluster_id}",
-                    (_CLUSTER_FILTER_CLUSTER, cluster_id),
-                    checked=selected.all_clusters or cluster_id in selected.cluster_ids,
-                )
-            self.setCurrentIndex(0)
-        finally:
-            self._updating = False
-            self.blockSignals(signals_blocked)
-
-        self._update_display_text()
-
-    def cluster_filter_selection(self) -> ClusterFilterSelection:
-        """Return the currently checked cluster filter."""
-        cluster_ids: set[int] = set()
-        include_unclustered = False
-        all_clusters = False
-        for index in range(self.count()):
-            if not self._item_checked(index):
-                continue
-            data = self.itemData(index)
-            if data == _CLUSTER_FILTER_ALL:
-                return ClusterFilterSelection()
-            if data == _CLUSTER_FILTER_ALL_CLUSTERS:
-                all_clusters = True
-            elif data == _CLUSTER_FILTER_UNCLUSTERED:
-                include_unclustered = True
-            elif (
-                isinstance(data, tuple)
-                and len(data) == 2
-                and data[0] == _CLUSTER_FILTER_CLUSTER
-            ):
-                cluster_ids.add(int(data[1]))
-        return ClusterFilterSelection(
-            frozenset() if all_clusters else frozenset(cluster_ids),
-            include_unclustered,
-            all_clusters=all_clusters,
-        )
-
-    def _add_check_item(
-        self,
-        text: str,
-        data: object,
-        *,
-        checked: bool,
-    ) -> None:
-        self.addItem(text, data)
-        index = self.count() - 1
-        self._set_item_checked(index, checked)
-        item_getter = getattr(self.model(), "item", None)
-        item = item_getter(index, self.modelColumn()) if callable(item_getter) else None
-        if item is not None:
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-
-    def _item_checked(self, index: int) -> bool:
-        return self.itemData(index, Qt.CheckStateRole) == Qt.Checked
-
-    def _set_item_checked(self, index: int, checked: bool) -> None:
-        state = Qt.Checked if checked else Qt.Unchecked
-        self.setItemData(index, state, Qt.CheckStateRole)
-
-    def eventFilter(self, watched, event) -> bool:
-        """Toggle popup checkboxes directly and keep the popup open."""
-        viewport = self.view().viewport()
-        if watched is viewport:
-            row = self._event_row(event)
-            event_type = event.type()
-            if row is not None and event_type in (
-                QEvent.MouseButtonPress,
-                QEvent.MouseButtonDblClick,
-            ):
-                return True
-            if row is not None and event_type == QEvent.MouseButtonRelease:
-                self._toggle_item_at_row(row)
-                return True
-        return super().eventFilter(watched, event)
-
-    def _event_row(self, event) -> int | None:
-        pos_getter = getattr(event, "pos", None)
-        if not callable(pos_getter):
-            return None
-        model_index = self.view().indexAt(pos_getter())
-        is_valid = getattr(model_index, "isValid", None)
-        if callable(is_valid) and not is_valid():
-            return None
-        row_getter = getattr(model_index, "row", None)
-        if not callable(row_getter):
-            return None
-        row = int(row_getter())
-        if row < 0 or row >= self.count():
-            return None
-        return row
-
-    def _on_item_pressed(self, model_index) -> None:
-        """Toggle the pressed row without relying on current-index changes."""
-        row_getter = getattr(model_index, "row", None)
-        if not callable(row_getter):
-            return
-        self._toggle_item_at_row(int(row_getter()))
-
-    def _toggle_item_at_row(self, index: int) -> None:
-        """Toggle one popup item and emit the updated selection."""
-        if self._updating:
-            return
-        if index < 0 or index >= self.count():
-            return
-
-        data = self.itemData(index)
-        if data == _CLUSTER_FILTER_ALL:
-            self._check_all_only()
-        elif data == _CLUSTER_FILTER_ALL_CLUSTERS:
-            checked = not self._item_checked(index)
-            self._set_item_checked(0, False)
-            for row in range(1, self.count()):
-                if self.itemData(row) != _CLUSTER_FILTER_UNCLUSTERED:
-                    self._set_item_checked(row, checked)
-            if not self._has_specific_selection():
-                self._check_all_clusters()
-        else:
-            self._set_item_checked(index, not self._item_checked(index))
-            self._set_item_checked(0, False)
-            if isinstance(data, tuple) and data[0] == _CLUSTER_FILTER_CLUSTER:
-                cluster_rows = [
-                    row
-                    for row in range(self.count())
-                    if isinstance(self.itemData(row), tuple)
-                ]
-                self._set_item_checked(
-                    self.findData(_CLUSTER_FILTER_ALL_CLUSTERS),
-                    bool(cluster_rows)
-                    and all(self._item_checked(row) for row in cluster_rows),
-                )
-            if not self._has_specific_selection():
-                self._check_all_clusters()
-
-        self.setCurrentIndex(0)
-        self._update_display_text()
-        self.selection_changed.emit(self.cluster_filter_selection())
-
-    def _restore_display_text(self, _index: int) -> None:
-        """Keep the editable combo display on the compact selection summary."""
-        if self._updating:
-            return
-        self.setCurrentIndex(0)
-        self._update_display_text()
-
-    def _check_all_only(self) -> None:
-        for index in range(self.count()):
-            self._set_item_checked(index, index == 0)
-
-    def _check_all_clusters(self) -> None:
-        for index in range(self.count()):
-            self._set_item_checked(
-                index,
-                self.itemData(index)
-                not in (_CLUSTER_FILTER_ALL, _CLUSTER_FILTER_UNCLUSTERED),
-            )
-
-    def _has_specific_selection(self) -> bool:
-        return any(self._item_checked(index) for index in range(1, self.count()))
-
-    def _update_display_text(self) -> None:
-        selection = self.cluster_filter_selection()
-        text = self._selection_text(selection)
-        line_edit = self.lineEdit()
-        if line_edit is not None:
-            line_edit.setText(text)
-        self.setToolTip(text)
-
-    @staticmethod
-    def _selection_text(selection: ClusterFilterSelection) -> str:
-        if selection.is_all:
-            return "All neurons"
-        if selection.all_clusters:
-            return (
-                "All clusters + Unclustered"
-                if selection.include_unclustered
-                else "All clusters"
-            )
-
-        cluster_ids = sorted(selection.cluster_ids)
-        if not cluster_ids:
-            return "Unclustered"
-        if len(cluster_ids) == 1:
-            cluster_text = f"Cluster {cluster_ids[0]}"
-        else:
-            cluster_text = f"{len(cluster_ids)} clusters"
-        if selection.include_unclustered:
-            return f"{cluster_text} + Unclustered"
-        return cluster_text
 
 
 class NeuronViewerWidget(QWidget):
@@ -2193,30 +1929,7 @@ class NeuronViewerWidget(QWidget):
         neurons_layout.addLayout(assignment_row)
         self._refresh_cluster_assignment_controls()
 
-        manual_heatmap_row = QHBoxLayout()
-        manual_heatmap_row.addWidget(QLabel("Manual Heatmap:"))
-        self._manual_heatmap_combo = QComboBox()
-        self._manual_heatmap_combo.currentIndexChanged.connect(
-            self._on_manual_heatmap_selection_changed
-        )
-        manual_heatmap_row.addWidget(self._manual_heatmap_combo, 1)
-        neurons_layout.addLayout(manual_heatmap_row)
         self._refresh_manual_heatmap_combo()
-
-        cluster_filter_row = QHBoxLayout()
-        cluster_filter_row.addWidget(QLabel("Cluster:"))
-
-        self._cluster_filter_combo = _ClusterFilterComboBox()
-        self._cluster_filter_combo.set_cluster_options(
-            [],
-            include_unclustered=False,
-            selection=ClusterFilterSelection(),
-        )
-        self._cluster_filter_combo.selection_changed.connect(
-            self._on_cluster_filter_changed
-        )
-        cluster_filter_row.addWidget(self._cluster_filter_combo, 1)
-        neurons_layout.addLayout(cluster_filter_row)
 
         cluster_action_row = QHBoxLayout()
 
@@ -2244,6 +1957,8 @@ class NeuronViewerWidget(QWidget):
         cluster_action_row.addWidget(self._apply_existing_clusters_btn)
 
         neurons_layout.addLayout(cluster_action_row)
+        self._neuron_table.state_changed.connect(self._update_cluster_query_actions)
+        self._neuron_table.query_changed.connect(self._update_cluster_query_actions)
 
         self._selected_neurons_hint_label = QLabel(
             "Only Neurons highlighted in the above table will be added to "
@@ -2609,6 +2324,7 @@ class NeuronViewerWidget(QWidget):
             self._region_report.collapsed_region_ids,
             self._regional_cluster_overlay,
         )
+        self._regional_clustering.set_assignment_store(self._cluster_assignment_store)
         self._regional_clustering.result_ready.connect(
             self._on_regional_clusters_ready
         )
@@ -3269,15 +2985,9 @@ class NeuronViewerWidget(QWidget):
     def _load_enhanced_table_state(self, filepath: str | Path) -> int:
         """Read enhanced parquet table metadata without making it mandatory."""
         self._saved_table_state = {}
+        self._saved_query_restored = False
         self._cluster_filter_by_assignment = {}
         self._cluster_filter_assignment_id = None
-        filter_setter = getattr(
-            getattr(self, "_cluster_filter_combo", None), "set_cluster_options", None
-        )
-        if callable(filter_setter):
-            filter_setter(
-                [], include_unclustered=False, selection=ClusterFilterSelection()
-            )
         self._cluster_assignment_store.load_state({})
         refresh_assignments = getattr(
             self,
@@ -3287,6 +2997,9 @@ class NeuronViewerWidget(QWidget):
         if callable(refresh_assignments):
             refresh_assignments()
         table = getattr(self, "_neuron_table", None)
+        metadata_setter = getattr(table, "set_query_metadata", None)
+        if callable(metadata_setter):
+            metadata_setter({})
         load_sets = getattr(table, "load_neuron_sets", None)
         if callable(load_sets):
             load_sets({})
@@ -5216,94 +4929,30 @@ class NeuronViewerWidget(QWidget):
             options.append((layer_name, file_ids, key))
         return options
 
-    def _manual_heatmap_combo_data(self) -> tuple[str, tuple[object, ...]] | None:
-        """Return the currently selected manual heatmap dropdown payload."""
-        combo = getattr(self, "_manual_heatmap_combo", None)
-        if combo is None:
-            return None
-        current_data = getattr(combo, "currentData", None)
-        data = current_data() if callable(current_data) else None
-        if isinstance(data, tuple) and len(data) == 2 and isinstance(data[0], str):
-            return data[0], self._normalise_layer_file_ids(data[1])
-        if isinstance(data, tuple) and len(data) == 3 and isinstance(data[0], str):
-            return data[0], self._normalise_layer_file_ids(data[1])
+    def _manual_heatmap_combo_data(self):
         return None
 
-    def _manual_heatmap_combo_key(self) -> str | None:
-        """Return the stable key for the selected manual heatmap, if any."""
-        combo = getattr(self, "_manual_heatmap_combo", None)
-        if combo is None:
-            return None
-        current_data = getattr(combo, "currentData", None)
-        data = current_data() if callable(current_data) else None
-        if (
-            isinstance(data, tuple)
-            and len(data) == 3
-            and isinstance(data[2], str)
-            and data[2]
-        ):
-            return data[2]
-        if isinstance(data, tuple) and len(data) == 2 and isinstance(data[0], str):
-            return data[0]
+    def _manual_heatmap_combo_key(self):
         return None
 
-    def _refresh_manual_heatmap_combo(self) -> None:
-        """Refresh the Data-tab manual heatmap selector."""
-        combo = getattr(self, "_manual_heatmap_combo", None)
-        if combo is None:
-            return
+    def _refresh_manual_heatmap_combo(self):
+        """Refresh source choices in the single visible query editor."""
+        table = getattr(self, "_neuron_table", None)
+        setter = getattr(table, "set_heatmap_options", None)
+        if callable(setter):
+            setter([(key, name, ids) for name, ids, key in self._manual_heatmap_combo_options()])
 
-        previous = self._manual_heatmap_combo_data()
-        previous_name = previous[0] if previous is not None else None
-        previous_key = self._manual_heatmap_combo_key()
-        options = self._manual_heatmap_combo_options()
-
-        signals_blocked = combo.blockSignals(True)
-        try:
-            combo.clear()
-            combo.addItem(_MANUAL_HEATMAP_ALL_LABEL, None)
-            selected_index = 0
-            for layer_name, file_ids, key in options:
-                combo.addItem(layer_name, (layer_name, tuple(file_ids), key))
-                if key == previous_key or (
-                    previous_key is None and layer_name == previous_name
-                ):
-                    selected_index = combo.count() - 1
-            combo.setCurrentIndex(selected_index)
-        finally:
-            combo.blockSignals(signals_blocked)
-
-        set_enabled = getattr(combo, "setEnabled", None)
-        if callable(set_enabled):
-            set_enabled(bool(options))
-        if previous_name is not None and selected_index == 0:
-            self._on_manual_heatmap_selection_changed()
-
-    def _on_manual_heatmap_selection_changed(self, _index: int = 0) -> None:
-        """Filter table rows for the chosen manual heatmap layer."""
+    def _on_manual_heatmap_selection_changed(self, _index=0):
         self._apply_neuron_table_filters()
 
-    def _selected_manual_heatmap_file_ids(self) -> tuple[object, ...] | None:
-        """Return the currently selected manual heatmap file IDs, if any."""
-        data = self._manual_heatmap_combo_data()
-        return None if data is None else data[1]
+    def _selected_manual_heatmap_file_ids(self):
+        return None
 
-    def _apply_neuron_table_filters(self) -> None:
-        """Apply current Data-tab row filters to the neuron table."""
-        table = getattr(self, "_neuron_table", None)
-        if table is None:
-            return
-
-        selection = self._selected_cluster_filter()
-        heatmap_file_ids = self._selected_manual_heatmap_file_ids()
-        applier = getattr(table, "apply_filters", None)
-        if callable(applier):
-            applier(selection, heatmap_file_ids)
-            return
-
-        cluster_applier = getattr(table, "apply_cluster_filter", None)
-        if callable(cluster_applier):
-            cluster_applier(selection)
+    def _apply_neuron_table_filters(self):
+        """Render the complete visible query without adding hidden filters."""
+        renderer = getattr(getattr(self, "_neuron_table", None), "_render_query", None)
+        if callable(renderer):
+            renderer()
 
     def _current_atlas_name(self) -> str | None:
         """Return the currently loaded atlas name, if any."""
@@ -7503,7 +7152,7 @@ class NeuronViewerWidget(QWidget):
         for file_id in file_ids:
             value = (
                 getattr(entries.get(str(file_id)), field, "")
-                if field in {"label", "group", "tags"}
+                if field == "tags"
                 else ""
             )
             result[str(file_id)] = (
@@ -7513,12 +7162,10 @@ class NeuronViewerWidget(QWidget):
 
     def _on_regional_clusters_ready(self, result):
         """Publish assignments through the existing persistent registry."""
-        from ..analysis.regional_clustering import MODE_LABELS
-
-        method = f"Regional {MODE_LABELS[result.features.settings.mode]}"
         store = self._cluster_assignment_store
         assignment = store.add(
-            name=store.next_run_name(method),
+            name=result.metadata["run_name"],
+            name_reservation=self._regional_clustering._name_reservation,
             assignments=dict(zip(result.file_ids, result.labels, strict=True)),
             input_file_ids=result.features.settings.file_ids,
             unassigned_neuron_ids=result.features.zero_feature_file_ids,
@@ -7536,19 +7183,8 @@ class NeuronViewerWidget(QWidget):
         if assignment_id is not None and store.get(assignment_id) is not None:
             store.set_active(assignment_id)
             self._apply_active_cluster_assignment()
-        assignment = store.active
         # Clear row filters so every current-table member can be selected.
-        self._cluster_filter_combo.set_cluster_options(
-            sorted(set(assignment.assignments.values())) if assignment else [],
-            include_unclustered=True,
-            selection=ClusterFilterSelection(),
-        )
-        self._manual_heatmap_combo.setCurrentIndex(0)
-        self._neuron_table.clear_annotation_filters()
-        set_filter = getattr(self._neuron_table, "set_filter_combo", None)
-        if set_filter is not None:
-            set_filter.setCurrentIndex(0)
-        self._apply_neuron_table_filters()
+        self._neuron_table.clear_query()
         self._neuron_table.select_file_ids(list(file_ids))
         report = self._region_report
         report.cohort_combo.setCurrentIndex(report.cohort_combo.findData("selected"))
@@ -7581,7 +7217,7 @@ class NeuronViewerWidget(QWidget):
         from .neuron_table import NeuronMetadataUpdate
 
         self._neuron_table.apply_metadata_updates(
-            {file_id: NeuronMetadataUpdate(group=name) for file_id in file_ids}
+            {file_id: NeuronMetadataUpdate(tags=(name,)) for file_id in file_ids}
         )
         self._neuron_table.show_metadata_columns()
 
@@ -7617,7 +7253,7 @@ class NeuronViewerWidget(QWidget):
             getattr(self, "_region_query_source", _REGION_QUERY_SOURCE_ATLAS)
             == _REGION_QUERY_SOURCE_COMPOUND
         )
-        annotating = compound and action in {"tag", "label"}
+        annotating = compound and action == "tag"
         scope = getattr(self, "_region_query_scope_combo", None)
         if scope is not None:
             if annotating:
@@ -7629,7 +7265,6 @@ class NeuronViewerWidget(QWidget):
             self._region_query_find_btn.setText(
                 {
                     "tag": "Tag Matches in Current Table",
-                    "label": "Label Matches in Current Table",
                 }.get(action, "Run Compound Region Query")
             )
 
@@ -7801,7 +7436,7 @@ class NeuronViewerWidget(QWidget):
             action = action_getter() if callable(action_getter) else "replace"
             text_getter = getattr(editor, "annotation_text", None)
             annotation = text_getter() if callable(text_getter) else ""
-            if action not in {"replace", "tag", "label"}:
+            if action not in {"replace", "tag"}:
                 raise RegionQueryValidationError("Choose a supported result action.")
             if action != "replace" and not annotation:
                 raise RegionQueryValidationError(
@@ -7927,7 +7562,7 @@ class NeuronViewerWidget(QWidget):
         rows = result.rows
         action = snapshot.get("result_action", "replace")
         annotation_summary = ""
-        if action in {"tag", "label"}:
+        if action == "tag":
             from .neuron_table import NeuronMetadataUpdate
 
             cohort = set(snapshot["input_file_ids"])
@@ -7941,18 +7576,14 @@ class NeuronViewerWidget(QWidget):
                 return
             text = snapshot["annotation_text"]
             matched_ids = set(rows["file_id"].astype(str)) & cohort
-            update = (
-                NeuronMetadataUpdate(tags=(text,))
-                if action == "tag"
-                else NeuronMetadataUpdate(label=text)
-            )
+            update = NeuronMetadataUpdate(tags=(text,))
             summary = self._neuron_table.apply_metadata_updates(
                 {file_id: update for file_id in matched_ids}
             )
             if summary.updated_count:
                 self._neuron_table.show_metadata_columns()
             annotation_summary = (
-                f" {'Tagged' if action == 'tag' else 'Labeled'} "
+                f" Tagged "
                 f"{summary.updated_count} matching neuron(s) with {text!r}; "
                 f"retained all {len(cohort)} table neurons."
             )
@@ -8585,6 +8216,12 @@ class NeuronViewerWidget(QWidget):
         else:
             self._neuron_table.populate(result["file_id"].tolist())
 
+        metadata_setter = getattr(self._neuron_table, "set_query_metadata", None)
+        if callable(metadata_setter):
+            metadata_fields = [name for name in ("neuron_id", "subject") if name in result.columns]
+            metadata_setter({str(row["file_id"]): {name: row[name] for name in metadata_fields}
+                             for row in result[["file_id", *metadata_fields]].to_dict("records")})
+
         saved_state_applier = getattr(self, "_apply_saved_table_state_to_table", None)
         if callable(saved_state_applier):
             saved_state_applier()
@@ -8646,8 +8283,7 @@ class NeuronViewerWidget(QWidget):
 
         updates = {
             file_id: NeuronMetadataUpdate(
-                group="reference",
-                tags=tuple(request.filter_tags),
+                tags=(*request.filter_tags, "Search role: reference"),
                 replace_tag_prefix="Search ",
             )
             for file_id in reference_ids
@@ -8656,9 +8292,7 @@ class NeuronViewerWidget(QWidget):
             if file_id in updates:
                 continue
             updates[file_id] = NeuronMetadataUpdate(
-                label=f"Rank {rank}",
-                group="search result",
-                tags=tuple(request.filter_tags),
+                tags=(*request.filter_tags, "Search role: result", f"Search rank: {rank}"),
                 replace_tag_prefix="Search ",
             )
         metadata_summary = self._neuron_table.apply_metadata_updates(updates)
@@ -8926,28 +8560,26 @@ class NeuronViewerWidget(QWidget):
             return
         applier = getattr(self._neuron_table, "apply_state", None)
         if callable(applier):
-            applier(table_state, preserve_membership=True)
+            applier(table_state, preserve_membership=True, restore_query=not getattr(self, "_saved_query_restored", False))
+            self._saved_query_restored = True
             self._refresh_cluster_assignment_controls()
             self._apply_active_cluster_assignment()
 
-    def _selected_cluster_filter(self) -> ClusterFilterSelection:
-        """Return selected cluster groups from the Data tab dropdown."""
-        getter = getattr(self._cluster_filter_combo, "cluster_filter_selection", None)
-        if callable(getter):
-            return getter()
-
-        idx = self._cluster_filter_combo.currentIndex()
-        if idx < 0:
+    def _selected_cluster_filter(self):
+        """Describe active-run membership from the complete query result."""
+        table = self._neuron_table
+        assignment = self._cluster_assignment_store.active
+        if assignment is None or not hasattr(table, "query_controller"):
             return ClusterFilterSelection()
-        data = self._cluster_filter_combo.itemData(idx)
-        if data is None:
+        if table.query_controller.error:
+            return ClusterFilterSelection(match_none=True)
+        ids = table.query_controller.matching_file_ids
+        if ids == frozenset(map(str, table.file_ids())):
             return ClusterFilterSelection()
-        if data == _CLUSTER_FILTER_ALL_CLUSTERS:
-            return ClusterFilterSelection(all_clusters=True)
-        try:
-            return ClusterFilterSelection(frozenset({int(data)}))
-        except (TypeError, ValueError):
-            return ClusterFilterSelection()
+        labels = {assignment.label_for(fid) for fid in ids}
+        return ClusterFilterSelection(frozenset(v for v in labels if v is not None),
+                                      include_unclustered=None in labels,
+                                      match_none=not ids)
 
     def _refresh_cluster_assignment_controls(self) -> None:
         """Refresh the named assignment selector and management buttons."""
@@ -9042,10 +8674,11 @@ class NeuronViewerWidget(QWidget):
         )
         if not accepted or not str(name).strip():
             return
-        self._cluster_assignment_store.rename(
-            assignment.assignment_id,
-            str(name),
-        )
+        try:
+            self._cluster_assignment_store.rename(assignment.assignment_id, str(name))
+        except ValueError as exc:
+            self._render_status_label.setText(str(exc))
+            return
         self._refresh_cluster_assignment_controls()
         self._neuron_table.refresh_cluster_assignments(preserve_selection=True)
         self._refresh_neuron_table_summary()
@@ -9084,86 +8717,28 @@ class NeuronViewerWidget(QWidget):
             return None
         return next(iter(selection.cluster_ids))
 
-    def _refresh_cluster_filter_controls(self) -> None:
-        """Restore the active column's filter without borrowing another run's labels."""
-        previous = self._selected_cluster_filter()
-        store = getattr(self, "_cluster_assignment_store", None)
-        assignment_id = None if store is None else store.active_assignment_id
-        selections = getattr(self, "_cluster_filter_by_assignment", None)
-        if selections is None:
-            selections = self._cluster_filter_by_assignment = {}
-            self._cluster_filter_assignment_id = assignment_id
-        selections[self._cluster_filter_assignment_id] = previous
-        if store is not None:
-            valid_ids = {
-                None,
-                *(assignment.assignment_id for assignment in store.sets()),
-            }
-            for stale_id in selections.keys() - valid_ids:
-                selections.pop(stale_id)
-        previous = selections.get(
-            assignment_id,
-            ClusterFilterSelection(all_clusters=assignment_id is not None),
-        )
-        self._cluster_filter_assignment_id = assignment_id
-        cluster_ids = self._neuron_table.available_cluster_ids()
-        has_unclustered = False
-        unclustered_getter = getattr(
-            self._neuron_table, "has_unclustered_entries", None
-        )
-        if callable(unclustered_getter):
-            has_unclustered = bool(unclustered_getter())
+    def _refresh_cluster_filter_controls(self):
+        refresher = getattr(self._neuron_table, "_refresh_annotation_filters", None)
+        if callable(refresher):
+            refresher()
+        self._update_cluster_query_actions()
 
-        setter = getattr(self._cluster_filter_combo, "set_cluster_options", None)
-        if callable(setter):
-            setter(
-                cluster_ids,
-                include_unclustered=has_unclustered,
-                selection=previous,
-            )
-        else:
-            self._cluster_filter_combo.blockSignals(True)
-            try:
-                self._cluster_filter_combo.clear()
-                self._cluster_filter_combo.addItem("All neurons")
-                self._cluster_filter_combo.setItemData(0, None)
-                self._cluster_filter_combo.addItem("All clusters")
-                self._cluster_filter_combo.setItemData(1, _CLUSTER_FILTER_ALL_CLUSTERS)
-                for cluster_id in cluster_ids:
-                    self._cluster_filter_combo.addItem(f"Cluster {cluster_id}")
-                    self._cluster_filter_combo.setItemData(
-                        self._cluster_filter_combo.count() - 1,
-                        int(cluster_id),
-                    )
-                if previous.include_unclustered or len(previous.cluster_ids) != 1:
-                    selected_cluster = None
-                else:
-                    selected_cluster = next(iter(previous.cluster_ids), None)
-                if selected_cluster is not None:
-                    idx = self._cluster_filter_combo.findData(selected_cluster)
-                    self._cluster_filter_combo.setCurrentIndex(idx if idx >= 0 else 0)
-                else:
-                    self._cluster_filter_combo.setCurrentIndex(
-                        1 if previous.all_clusters else 0
-                    )
-            finally:
-                self._cluster_filter_combo.blockSignals(False)
+    def _on_cluster_filter_changed(self, selection=None):
+        if selection is not None:
+            self._neuron_table.apply_cluster_filter(selection)
+        self._update_cluster_query_actions()
 
-        self._on_cluster_filter_changed(self._selected_cluster_filter())
-
-    def _on_cluster_filter_changed(self, _selection: object = None) -> None:
-        """Filter table rows by selected cluster groups and update action buttons."""
-        selection = self._selected_cluster_filter()
-        selections = getattr(self, "_cluster_filter_by_assignment", None)
-        if selections is not None:
-            selections[self._cluster_filter_assignment_id] = selection
-        self._apply_neuron_table_filters()
-
-        has_filter = not selection.is_all
-        has_entries = bool(self._neuron_table.get_visibility_map())
-        self._hide_others_btn.setEnabled(has_filter)
-        self._recolor_cluster_btn.setEnabled(has_filter)
-        self._show_all_btn.setEnabled(has_entries)
+    def _update_cluster_query_actions(self):
+        table = self._neuron_table
+        valid = not table.query_controller.error
+        has_filter = valid and bool(table.displayed_file_ids()) and not self._selected_cluster_filter().is_all
+        for name in ("_hide_others_btn", "_recolor_cluster_btn"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(has_filter)
+        button = getattr(self, "_show_all_btn", None)
+        if button is not None:
+            button.setEnabled(bool(table.file_ids()))
 
     def _refresh_apply_existing_clusters_button(self) -> None:
         """Show the cached-cluster reapply button only when it can do useful work."""
@@ -9350,12 +8925,6 @@ class NeuronViewerWidget(QWidget):
         self._start_selected_neuron_heatmap_requests([request])
 
     def _on_neuron_set_members_shown(self, file_ids):
-        self._cluster_filter_combo.set_cluster_options(
-            self._neuron_table.available_cluster_ids(),
-            include_unclustered=True, selection=ClusterFilterSelection(),
-        )
-        self._manual_heatmap_combo.setCurrentIndex(0)
-        self._apply_neuron_table_filters()
         self._neuron_table.select_file_ids(file_ids)
 
     def _create_neuron_set_heatmap(self, snapshot):

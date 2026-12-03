@@ -29,9 +29,9 @@ def test_live_rules_include_exclude_and_preserve_duplicate_display_ids():
     del entries["subject-b/shared"]
     assert rule.members(entries) == ("added", "subject-a/shared")
     assert AnnotationRule(tag_filter="").members(entries) == ("other",)
-    assert AnnotationRule(
-        tag_filter=("TH",), tag_match="exact", label_filter="MOs"
-    ).members(entries) == rule.members(entries)
+    assert AnnotationRule(tag_filter=("TH",), tag_match="exact").members(
+        entries
+    ) == rule.members(entries)
 
 
 def test_store_roundtrip_update_delete_and_name_validation():

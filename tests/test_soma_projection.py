@@ -31,9 +31,7 @@ _PATCHED_MODULE_NAMES = [
 # Imports under the Qt stubs can load transitive widget dependencies. Preserve
 # the whole package so cached classes cannot retain fake Qt bases or layouts.
 _PATCHED_MODULE_NAMES.extend(
-    name
-    for name in sys.modules
-    if name.startswith("napari_neuron_navigator.widgets.")
+    name for name in sys.modules if name.startswith("napari_neuron_navigator.widgets.")
 )
 _ORIGINAL_MODULES = {name: sys.modules.get(name) for name in _PATCHED_MODULE_NAMES}
 
@@ -259,9 +257,13 @@ fake_mask_selector_module = types.ModuleType(
     "napari_neuron_navigator.widgets.mask_layer_selector"
 )
 fake_mask_selector_module.MaskLayerSelectorWidget = _FakeWidget
-sys.modules["napari_neuron_navigator.widgets.mask_layer_selector"] = fake_mask_selector_module
+sys.modules["napari_neuron_navigator.widgets.mask_layer_selector"] = (
+    fake_mask_selector_module
+)
 
-fake_neuron_table_module = types.ModuleType("napari_neuron_navigator.widgets.neuron_table")
+fake_neuron_table_module = types.ModuleType(
+    "napari_neuron_navigator.widgets.neuron_table"
+)
 fake_neuron_table_module.NeuronTableWidget = _FakeWidget
 sys.modules["napari_neuron_navigator.widgets.neuron_table"] = fake_neuron_table_module
 
@@ -269,7 +271,9 @@ fake_region_selector_module = types.ModuleType(
     "napari_neuron_navigator.widgets.region_selector"
 )
 fake_region_selector_module.RegionSelectorWidget = _FakeWidget
-sys.modules["napari_neuron_navigator.widgets.region_selector"] = fake_region_selector_module
+sys.modules["napari_neuron_navigator.widgets.region_selector"] = (
+    fake_region_selector_module
+)
 
 fake_reference_layers_module = types.ModuleType(
     "napari_neuron_navigator.widgets.reference_layers"
@@ -285,12 +289,19 @@ for _name in (
     "remove_region_segmentation",
 ):
     setattr(fake_reference_layers_module, _name, lambda *args, **kwargs: None)
-sys.modules["napari_neuron_navigator.widgets.reference_layers"] = fake_reference_layers_module
+sys.modules["napari_neuron_navigator.widgets.reference_layers"] = (
+    fake_reference_layers_module
+)
 
 sys.modules.pop("napari_neuron_navigator.widgets.neuron_viewer", None)
 widgets_package = types.ModuleType("napari_neuron_navigator.widgets")
 widgets_package.__path__ = [
-    str(Path(__file__).resolve().parents[1] / "src" / "napari_neuron_navigator" / "widgets")
+    str(
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "napari_neuron_navigator"
+        / "widgets"
+    )
 ]
 sys.modules["napari_neuron_navigator.widgets"] = widgets_package
 
@@ -941,7 +952,9 @@ class _SceneLayer:
         self.name = name
         self.visible = visible
         self.metadata = (
-            {"napari_neuron_navigator_space": "flatmap"} if flatmap else {"source": "main"}
+            {"napari_neuron_navigator_space": "flatmap"}
+            if flatmap
+            else {"source": "main"}
         )
 
 
@@ -2088,20 +2101,37 @@ def test_set_heatmap_blur_and_mask_preserve_snapshot(monkeypatch):
     from napari_neuron_navigator.analysis.set_overlap import compare_set_regions
 
     _install_fake_colormaps(monkeypatch)
-    monkeypatch.setattr(sys.modules["napari.utils"], "DirectLabelColormap", lambda **kw: kw, raising=False)
+    monkeypatch.setattr(
+        sys.modules["napari.utils"],
+        "DirectLabelColormap",
+        lambda **kw: kw,
+        raising=False,
+    )
     viewer = _DummyViewer()
     viewer.add_labels = viewer.add_image
     widget = types.SimpleNamespace(
-        viewer=viewer, _db=types.SimpleNamespace(parquet_path="test.parquet"),
+        viewer=viewer,
+        _db=types.SimpleNamespace(parquet_path="test.parquet"),
         _atlas=types.SimpleNamespace(atlas_name="fake_atlas"),
         _opacity_slider=_DummyValueControl(50),
     )
-    for name in ("_current_atlas_name", "_unique_layer_name", "_iter_viewer_layers",
-                 "_source_file_ids_for_layers", "_selected_neuron_heatmap_layer_name"):
-        setattr(widget, name, types.MethodType(getattr(NeuronViewerWidget, name), widget))
+    for name in (
+        "_current_atlas_name",
+        "_unique_layer_name",
+        "_iter_viewer_layers",
+        "_source_file_ids_for_layers",
+        "_selected_neuron_heatmap_layer_name",
+    ):
+        setattr(
+            widget, name, types.MethodType(getattr(NeuronViewerWidget, name), widget)
+        )
     widget._normalise_layer_file_ids = NeuronViewerWidget._normalise_layer_file_ids
-    snapshot = {"set_id": "live-th", "name": "TH", "rule": {"tag_filter": ["TH"]},
-                "file_ids": ["subject-a/shared", "subject-b/shared"]}
+    snapshot = {
+        "set_id": "live-th",
+        "name": "TH",
+        "rule": {"tag_filter": ["TH"]},
+        "file_ids": ["subject-a/shared", "subject-b/shared"],
+    }
     volume = np.array([[[0, 2], [4, 0]]], dtype=np.float32)
     heatmap = NeuronViewerWidget._add_selected_neuron_heatmap_layer(
         widget, volume, snapshot["file_ids"], neuron_set=snapshot
@@ -2111,40 +2141,70 @@ def test_set_heatmap_blur_and_mask_preserve_snapshot(monkeypatch):
         widget, "Blurred TH", volume, [heatmap], sigma=1, merge_mode="separate"
     )
     mask = NeuronViewerWidget._add_mask_layer(
-        widget, "TH Region", blurred.data >= 1, [blurred],
-        lower_threshold=1, upper_threshold=None, bounds_source="manual", merge_mode="separate"
+        widget,
+        "TH Region",
+        blurred.data >= 1,
+        [blurred],
+        lower_threshold=1,
+        upper_threshold=None,
+        bounds_source="manual",
+        merge_mode="separate",
     )
     assert mask.metadata["neuron_set"] == snapshot
     assert mask.metadata["sigma"] == 1
     assert mask.metadata["source_file_ids"] == snapshot["file_ids"]
-    assert compare_set_regions(mask, mask, set_a=snapshot, set_b=snapshot,
-                               atlas_name="fake_atlas")["jaccard"] == 1
+    assert (
+        compare_set_regions(
+            mask, mask, set_a=snapshot, set_b=snapshot, atlas_name="fake_atlas"
+        )["jaccard"]
+        == 1
+    )
 
 
 def test_set_intersection_layer_retains_both_sources_and_supports_queries(monkeypatch):
     _install_fake_colormaps(monkeypatch)
     monkeypatch.setattr(
-        sys.modules["napari.utils"], "DirectLabelColormap", lambda **kw: kw, raising=False
+        sys.modules["napari.utils"],
+        "DirectLabelColormap",
+        lambda **kw: kw,
+        raising=False,
     )
     viewer = _DummyViewer()
     viewer.add_labels = MagicMock(side_effect=viewer.add_image)
     widget = types.SimpleNamespace(
-        viewer=viewer, _atlas=types.SimpleNamespace(atlas_name="fake_atlas"),
-        _opacity_slider=_DummyValueControl(50), _refresh_mask_layer_options=MagicMock(),
+        viewer=viewer,
+        _atlas=types.SimpleNamespace(atlas_name="fake_atlas"),
+        _opacity_slider=_DummyValueControl(50),
+        _refresh_mask_layer_options=MagicMock(),
     )
-    for name in ("_current_atlas_name", "_unique_layer_name", "_iter_viewer_layers",
-                 "_source_file_ids_for_layers"):
-        setattr(widget, name, types.MethodType(getattr(NeuronViewerWidget, name), widget))
+    for name in (
+        "_current_atlas_name",
+        "_unique_layer_name",
+        "_iter_viewer_layers",
+        "_source_file_ids_for_layers",
+    ):
+        setattr(
+            widget, name, types.MethodType(getattr(NeuronViewerWidget, name), widget)
+        )
     widget._normalise_layer_file_ids = NeuronViewerWidget._normalise_layer_file_ids
     sources = [
         types.SimpleNamespace(
-            name=f"Mask {name}", scale=(2, 3, 4), translate=(5, 6, 7),
-            rotate=np.eye(3), shear=(0, 0, 0), affine=np.eye(4),
-            metadata={"mask_query_source": True, "atlas_name": "fake_atlas",
-                      "source_file_ids": [f"{name}/shared"],
-                      "neuron_set": {"set_id": name, "file_ids": [f"{name}/shared"]},
-                      "sigma": 1, "lower_threshold": 0.25},
-        ) for name in ("a", "b")
+            name=f"Mask {name}",
+            scale=(2, 3, 4),
+            translate=(5, 6, 7),
+            rotate=np.eye(3),
+            shear=(0, 0, 0),
+            affine=np.eye(4),
+            metadata={
+                "mask_query_source": True,
+                "atlas_name": "fake_atlas",
+                "source_file_ids": [f"{name}/shared"],
+                "neuron_set": {"set_id": name, "file_ids": [f"{name}/shared"]},
+                "sigma": 1,
+                "lower_threshold": 0.25,
+            },
+        )
+        for name in ("a", "b")
     ]
     data = np.array([[[0, 1], [0, 0]]], dtype=np.uint8)
     layer = NeuronViewerWidget._add_set_intersection_mask(widget, data, sources)
@@ -2172,9 +2232,13 @@ def test_set_intersection_layer_retains_both_sources_and_supports_queries(monkey
 def test_set_heatmap_request_uses_all_members_independently_of_selection():
     snapshot = {"set_id": "set", "name": "TH", "file_ids": ["a/shared", "b/shared"]}
     widget = types.SimpleNamespace(
-        _db=object(), _atlas=object(),
-        _selected_heatmap_running=lambda: False, _search_heatmap_running=lambda: False,
-        _neuron_table=types.SimpleNamespace(_sets_panel=types.SimpleNamespace(status=_DummyLabel())),
+        _db=object(),
+        _atlas=object(),
+        _selected_heatmap_running=lambda: False,
+        _search_heatmap_running=lambda: False,
+        _neuron_table=types.SimpleNamespace(
+            _sets_panel=types.SimpleNamespace(status=_DummyLabel())
+        ),
         _start_selected_neuron_heatmap_requests=MagicMock(),
     )
     NeuronViewerWidget._create_neuron_set_heatmap(widget, snapshot)
@@ -2735,9 +2799,7 @@ def test_remove_selected_neurons_preserves_remaining_render_modes() -> None:
     widget._clear_neuron_layers.assert_not_called()
 
 
-def test_clear_both_layers_ignores_qt_checked_argument_and_resets_scene_state() -> (
-    None
-):
+def test_clear_both_layers_ignores_qt_checked_argument_and_resets_scene_state() -> None:
     viewer = _DummyViewer(ndisplay=3)
     soma_layer = _DummyPointsLayer(
         np.array([[0.0, 0.0, 0.0]]),
@@ -3402,7 +3464,9 @@ def _start_and_complete_mask_request(widget, result, *, soma_only=False):
     snapshot = widget._launch_mask_query.call_args.args[0]
     widget._regional_query_snapshot = snapshot
     widget._set_regional_query_busy = MagicMock()
-    widget._mask_query_is_current = types.MethodType(NeuronViewerWidget._mask_query_is_current, widget)
+    widget._mask_query_is_current = types.MethodType(
+        NeuronViewerWidget._mask_query_is_current, widget
+    )
     NeuronViewerWidget._on_mask_query_finished(widget, result)
     return snapshot
 
@@ -3611,8 +3675,7 @@ def test_update_mask_query_summary_handles_empty_selection_and_missing_sources()
     NeuronViewerWidget._update_mask_query_summary(widget)
 
     assert label.text == (
-        "2 mask layer(s) available. "
-        "Select mask layers to see source-neuron count."
+        "2 mask layer(s) available. Select mask layers to see source-neuron count."
     )
 
     widget._selected_mask_query_layers = lambda: [layer_a]
@@ -3623,7 +3686,10 @@ def test_update_mask_query_summary_handles_empty_selection_and_missing_sources()
     widget._generated_mask_layers = lambda: []
     NeuronViewerWidget._update_mask_query_summary(widget)
 
-    assert label.text == "No mask layers are available. Load a TIF and click Use Active Layer as Mask."
+    assert (
+        label.text
+        == "No mask layers are available. Load a TIF and click Use Active Layer as Mask."
+    )
 
 
 def test_on_region_query_source_changed_uses_named_pages_and_scope_stacks() -> None:
@@ -4389,98 +4455,6 @@ def test_on_cluster_colors_updated_sorts_and_refreshes_filters() -> None:
     widget._refresh_apply_existing_clusters_button.assert_called_once_with()
 
 
-def test_refresh_cluster_filter_controls_preserves_valid_multi_selection() -> None:
-    selection = ClusterFilterSelection({1, 3}, include_unclustered=True)
-    combo = _DummyClusterFilterCombo(selection)
-    applied: list[ClusterFilterSelection] = []
-    table = types.SimpleNamespace(
-        available_cluster_ids=lambda: [1, 2, 3],
-        has_unclustered_entries=lambda: True,
-        apply_cluster_filter=lambda selected: applied.append(selected),
-        get_visibility_map=lambda: {"n1": True},
-    )
-    widget = types.SimpleNamespace(
-        _cluster_filter_combo=combo,
-        _neuron_table=table,
-        _hide_others_btn=_DummyButton(),
-        _recolor_cluster_btn=_DummyButton(),
-        _show_all_btn=_DummyButton(),
-    )
-    _bind_cluster_filter_helpers(widget)
-
-    NeuronViewerWidget._refresh_cluster_filter_controls(widget)
-
-    assert combo.calls == [
-        {
-            "cluster_ids": [1, 2, 3],
-            "include_unclustered": True,
-            "selection": selection,
-        }
-    ]
-    assert combo.selection == selection
-    assert applied == [selection]
-    assert widget._hide_others_btn.enabled is True
-    assert widget._recolor_cluster_btn.enabled is True
-    assert widget._show_all_btn.enabled is True
-
-
-def test_refresh_cluster_filter_controls_falls_back_to_all_clusters_when_invalid() -> None:
-    combo = _DummyClusterFilterCombo(
-        ClusterFilterSelection({9}, include_unclustered=True)
-    )
-    applied: list[ClusterFilterSelection] = []
-    table = types.SimpleNamespace(
-        available_cluster_ids=lambda: [1, 2],
-        has_unclustered_entries=lambda: False,
-        apply_cluster_filter=lambda selected: applied.append(selected),
-        get_visibility_map=lambda: {"n1": True},
-    )
-    widget = types.SimpleNamespace(
-        _cluster_filter_combo=combo,
-        _neuron_table=table,
-        _hide_others_btn=_DummyButton(),
-        _recolor_cluster_btn=_DummyButton(),
-        _show_all_btn=_DummyButton(),
-    )
-    _bind_cluster_filter_helpers(widget)
-
-    NeuronViewerWidget._refresh_cluster_filter_controls(widget)
-
-    assert combo.selection == ClusterFilterSelection(all_clusters=True)
-    assert applied == [ClusterFilterSelection(all_clusters=True)]
-    assert widget._hide_others_btn.enabled is True
-    assert widget._recolor_cluster_btn.enabled is True
-    assert widget._show_all_btn.enabled is True
-
-
-def test_cluster_filter_change_preserves_manual_heatmap_filter() -> None:
-    selection = ClusterFilterSelection({1})
-    manual_combo = _DummyMutableComboBox()
-    manual_combo.addItem("All Manual Heatmaps", None)
-    manual_combo.addItem("alpha Heatmap", ("alpha Heatmap", ("n1", "n2")))
-    manual_combo.setCurrentIndex(1)
-    table = types.SimpleNamespace(
-        apply_filters=MagicMock(),
-        get_visibility_map=lambda: {"n1": True},
-    )
-    widget = types.SimpleNamespace(
-        _cluster_filter_combo=_DummyClusterFilterCombo(selection),
-        _manual_heatmap_combo=manual_combo,
-        _neuron_table=table,
-        _hide_others_btn=_DummyButton(),
-        _recolor_cluster_btn=_DummyButton(),
-        _show_all_btn=_DummyButton(),
-    )
-    _bind_cluster_filter_helpers(widget)
-
-    NeuronViewerWidget._on_cluster_filter_changed(widget)
-
-    table.apply_filters.assert_called_once_with(selection, ("n1", "n2"))
-    assert widget._hide_others_btn.enabled is True
-    assert widget._recolor_cluster_btn.enabled is True
-    assert widget._show_all_btn.enabled is True
-
-
 def test_cluster_selection_actions_apply_full_selection() -> None:
     selection = ClusterFilterSelection({1, 2}, include_unclustered=True)
     table = types.SimpleNamespace(
@@ -4491,7 +4465,7 @@ def test_cluster_selection_actions_apply_full_selection() -> None:
         _cluster_filter_combo=_DummyClusterFilterCombo(selection),
         _neuron_table=table,
     )
-    _bind_cluster_filter_helpers(widget)
+    widget._selected_cluster_filter = lambda: selection
 
     NeuronViewerWidget._hide_not_in_selected_cluster(widget)
     NeuronViewerWidget._recolor_selected_cluster(widget)
@@ -4892,13 +4866,15 @@ def test_add_and_annotate_search_appends_references_then_ranked_hits() -> None:
     widget._apply_saved_table_state_to_table.assert_called_once_with()
     updates = table.apply_metadata_updates.call_args.args[0]
     assert list(updates) == ["r1", "h1", "h2"]
-    assert updates["r1"].label is None
-    assert updates["r1"].group == "reference"
-    assert updates["h1"].label == "Rank 1"
-    assert updates["h1"].group == "search result"
-    assert updates["h2"].label == "Rank 2"
+    assert not hasattr(updates["r1"], "label")
+    assert "Search role: reference" in updates["r1"].tags
+    assert "Search rank: 1" in updates["h1"].tags
+    assert "Search role: result" in updates["h1"].tags
+    assert "Search rank: 2" in updates["h2"].tags
     assert all(update.replace_tag_prefix == "Search " for update in updates.values())
-    assert all(update.tags == request.filter_tags for update in updates.values())
+    assert all(
+        set(request.filter_tags) <= set(update.tags) for update in updates.values()
+    )
     search_tab.on_search_annotated.assert_called_once_with(
         append_summary,
         metadata_summary,
@@ -5445,14 +5421,9 @@ def test_search_heatmap_layer_uses_rank_color_and_run_metadata(
         "hot_reversed_visible_0.25_to_1.0_result_table_range"
     )
     assert layer.metadata["distance_domain"] == [0.5, 1.25]
-    assert (
-        layer.metadata["distance_domain_source"]
-        == "completed_search_result_table"
-    )
+    assert layer.metadata["distance_domain_source"] == "completed_search_result_table"
     assert layer.metadata["pearson_distance_possible_domain"] == [0.0, 2.0]
-    assert layer.metadata["search_context"] == {
-        "candidate_scope": "current_table"
-    }
+    assert layer.metadata["search_context"] == {"candidate_scope": "current_table"}
     assert widget._search_heatmap_completed_count == 1
     widget._refresh_selected_neuron_heatmap_dependents.assert_called_once()
 
@@ -5514,9 +5485,7 @@ def test_search_reference_heatmap_layer_uses_fixed_magenta(
 
     layer = viewer.layers[0]
     assert layer.name == "Search Reference (Whole Neuron) Heatmap"
-    assert layer.colormap.kwargs["colors"][1] == list(
-        SEARCH_REFERENCE_HEATMAP_RGBA
-    )
+    assert layer.colormap.kwargs["colors"][1] == list(SEARCH_REFERENCE_HEATMAP_RGBA)
     assert layer.metadata["color"] == list(SEARCH_REFERENCE_HEATMAP_RGBA)
     assert layer.metadata["distance_color_scale"] == "fixed_magenta_reference"
     assert layer.metadata["pearson_distance"] is None
@@ -5719,7 +5688,7 @@ def test_removed_layer_name_event_disconnects_from_table_membership_sync() -> No
     table.set_heatmap_layers_by_file_id.assert_not_called()
 
 
-def test_manual_heatmap_combo_preserves_selection_by_stable_id_after_rename() -> None:
+def test_manual_heatmap_query_catalog_preserves_identity_after_rename():
     viewer = _DummyViewer(ndisplay=3)
     layer = viewer.add_image(
         np.ones((2, 2, 2), dtype=np.float32),
@@ -5730,158 +5699,63 @@ def test_manual_heatmap_combo_preserves_selection_by_stable_id_after_rename() ->
             "manual_heatmap_id": "alpha",
         },
     )
-    combo = _DummyMutableComboBox()
-    table = types.SimpleNamespace(apply_filters=MagicMock())
-    widget = types.SimpleNamespace(
-        viewer=viewer,
-        _manual_heatmap_combo=combo,
-        _cluster_filter_combo=_DummyClusterFilterCombo(),
-        _neuron_table=table,
+    table = types.SimpleNamespace(
+        set_heatmap_options=MagicMock(), set_query=MagicMock()
     )
+    widget = types.SimpleNamespace(viewer=viewer, _neuron_table=table)
     _bind_manual_heatmap_helpers(widget)
-
     NeuronViewerWidget._refresh_manual_heatmap_combo(widget)
-    combo.setCurrentIndex(1)
     layer.name = "Renamed Heatmap"
     NeuronViewerWidget._refresh_manual_heatmap_combo(widget)
-
-    assert combo.currentText() == "Renamed Heatmap"
-    assert NeuronViewerWidget._manual_heatmap_combo_data(widget) == (
-        "Renamed Heatmap",
-        ("n1",),
+    table.set_heatmap_options.assert_called_with(
+        [("alpha", "Renamed Heatmap", ("n1",))]
     )
-    table.apply_filters.assert_not_called()
+    table.set_query.assert_not_called()
 
 
-def test_manual_heatmap_combo_lists_only_manual_heatmaps_and_preserves_selection() -> (
-    None
-):
+def test_manual_heatmap_query_catalog_lists_only_manual_heatmaps():
     viewer = _DummyViewer(ndisplay=3)
     viewer.layers.extend(
         [
             types.SimpleNamespace(
-                name="alpha Heatmap",
+                name="alpha",
                 metadata={
                     "heatmap_kind": "selected_neurons",
                     "file_ids": ["n1"],
-                    "manual_heatmap_id": "alpha",
+                    "manual_heatmap_id": "a",
                 },
             ),
             types.SimpleNamespace(
-                name="Cluster 1 Heatmap",
-                metadata={
-                    "heatmap_kind": "analysis",
-                    "file_ids": ["n2"],
-                },
+                name="analysis",
+                metadata={"heatmap_kind": "analysis", "file_ids": ["n2"]},
             ),
             types.SimpleNamespace(
-                name="beta Heatmap",
+                name="beta",
                 metadata={
                     "heatmap_kind": "selected_neurons",
-                    "file_ids": ["n3", "n4"],
-                    "manual_heatmap_id": "beta",
+                    "file_ids": ["n3"],
+                    "manual_heatmap_id": "b",
                 },
             ),
             types.SimpleNamespace(
-                name="Points Heatmap: imported",
-                metadata={
-                    "heatmap_kind": "point_import",
-                    "file_ids": ["n5"],
-                },
+                name="points",
+                metadata={"heatmap_kind": "point_import", "file_ids": ["n4"]},
             ),
         ]
     )
-    combo = _DummyMutableComboBox()
-    table = types.SimpleNamespace(apply_filters=MagicMock())
-    widget = types.SimpleNamespace(
-        viewer=viewer,
-        _manual_heatmap_combo=combo,
-        _neuron_table=table,
+    table = types.SimpleNamespace(
+        set_heatmap_options=MagicMock(), set_query=MagicMock()
     )
+    widget = types.SimpleNamespace(viewer=viewer, _neuron_table=table)
     _bind_manual_heatmap_helpers(widget)
-
     NeuronViewerWidget._refresh_manual_heatmap_combo(widget)
-    combo.setCurrentIndex(2)
-    NeuronViewerWidget._refresh_manual_heatmap_combo(widget)
-
-    assert [text for text, _data in combo.items] == [
-        "All Manual Heatmaps",
-        "alpha Heatmap",
-        "beta Heatmap",
-    ]
-    assert combo.currentText() == "beta Heatmap"
-    assert combo.enabled is True
-    table.apply_filters.assert_not_called()
-
-
-def test_manual_heatmap_combo_filters_rows_and_all_clears_manual_filter() -> None:
-    combo = _DummyMutableComboBox()
-    combo.addItem("All Manual Heatmaps", None)
-    combo.addItem("alpha Heatmap", ("alpha Heatmap", ("n1", "n2")))
-    table = types.SimpleNamespace(apply_filters=MagicMock())
-    selection = ClusterFilterSelection({1})
-    widget = types.SimpleNamespace(
-        _manual_heatmap_combo=combo,
-        _cluster_filter_combo=_DummyClusterFilterCombo(selection),
-        _neuron_table=table,
+    table.set_heatmap_options.assert_called_once_with(
+        [("a", "alpha", ("n1",)), ("b", "beta", ("n3",))]
     )
-    _bind_manual_heatmap_helpers(widget)
-
-    combo.setCurrentIndex(1)
-    NeuronViewerWidget._on_manual_heatmap_selection_changed(widget)
-    combo.setCurrentIndex(0)
-    NeuronViewerWidget._on_manual_heatmap_selection_changed(widget)
-
-    assert [record.args for record in table.apply_filters.call_args_list] == [
-        (selection, ("n1", "n2")),
-        (selection, None),
-    ]
-
-
-def test_manual_heatmap_combo_removed_selection_clears_manual_filter() -> None:
-    viewer = _DummyViewer(ndisplay=3)
-    viewer.layers.extend(
-        [
-            types.SimpleNamespace(
-                name="alpha Heatmap",
-                metadata={
-                    "heatmap_kind": "selected_neurons",
-                    "file_ids": ["n1"],
-                    "manual_heatmap_id": "alpha",
-                },
-            ),
-            types.SimpleNamespace(
-                name="beta Heatmap",
-                metadata={
-                    "heatmap_kind": "selected_neurons",
-                    "file_ids": ["n2"],
-                    "manual_heatmap_id": "beta",
-                },
-            ),
-        ]
-    )
-    combo = _DummyMutableComboBox()
-    selection = ClusterFilterSelection({2})
-    table = types.SimpleNamespace(apply_filters=MagicMock())
-    widget = types.SimpleNamespace(
-        viewer=viewer,
-        _manual_heatmap_combo=combo,
-        _cluster_filter_combo=_DummyClusterFilterCombo(selection),
-        _neuron_table=table,
-    )
-    _bind_manual_heatmap_helpers(widget)
-
-    NeuronViewerWidget._refresh_manual_heatmap_combo(widget)
-    combo.setCurrentIndex(1)
     viewer.layers.pop(0)
     NeuronViewerWidget._refresh_manual_heatmap_combo(widget)
-
-    assert combo.currentText() == "All Manual Heatmaps"
-    assert [text for text, _data in combo.items] == [
-        "All Manual Heatmaps",
-        "beta Heatmap",
-    ]
-    table.apply_filters.assert_called_once_with(selection, None)
+    table.set_heatmap_options.assert_called_with([("b", "beta", ("n3",))])
+    table.set_query.assert_not_called()
 
 
 def test_selected_neuron_heatmap_finished_adds_unique_multi_selection_layer() -> None:
@@ -6307,9 +6181,7 @@ def test_compound_query_result_uses_file_id_table_path_and_snapshot_scope() -> N
         _set_regional_query_busy=MagicMock(),
         _query_scope_status_suffix=NeuronViewerWidget._query_scope_status_suffix,
     )
-    rows = pd.DataFrame(
-        {"file_id": ["a"], "neuron_id": ["n"], "subject": ["s"]}
-    )
+    rows = pd.DataFrame({"file_id": ["a"], "neuron_id": ["n"], "subject": ["s"]})
     metadata = types.SimpleNamespace(
         matched_count=1,
         missing_catalog_file_ids=(),

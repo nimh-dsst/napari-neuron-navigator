@@ -18,6 +18,7 @@ class ClusterFilterSelection:
     cluster_ids: frozenset[int] = field(default_factory=frozenset)
     include_unclustered: bool = False
     all_clusters: bool = False
+    match_none: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -39,6 +40,7 @@ class ClusterFilterSelection:
             not self.cluster_ids
             and not self.include_unclustered
             and not self.all_clusters
+            and not self.match_none
         )
 
 
@@ -150,6 +152,8 @@ def cluster_filter_matches(
 ) -> dict[str, bool]:
     """Return per-neuron row-visibility for a cluster filter."""
     selected = _coerce_cluster_selection(selection)
+    if selected.match_none:
+        return {file_id: False for file_id in cluster_by_file}
     if selected.is_all:
         return {file_id: True for file_id in cluster_by_file}
     return {
@@ -165,10 +169,8 @@ def cluster_filter_matches(
 
 
 def annotation_matches(
-    label: str,
     tags: Iterable[str],
     *,
-    label_filter: str | None = None,
     tag_filter: str | Iterable[str] | None = None,
     tag_match: str = "all",
     tag_count: str = "any",
@@ -183,8 +185,6 @@ def annotation_matches(
         raise ValueError("Unsupported tag matching mode.")
     if tag_count not in {"any", "single", "multiple"}:
         raise ValueError("Unsupported tag count filter.")
-    if label_filter is not None and label != label_filter:
-        return False
     values = set(tags)
     if values.intersection(excluded_tags):
         return False

@@ -26,9 +26,9 @@ class NeuronSetsWidget(QWidget):
         self.table = table
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Sets follow saved Label/Tag rules across the entire Data cohort. "
-            "Membership updates when annotations or the cohort change. "
-            "Cluster, Manual Heatmap, and Set row filters are not saved in a rule."
+            "Live sets save the complete query across the entire Data cohort, "
+            "including tags, named clusterings, other sets, and search. "
+            "Membership updates when annotations or the cohort change."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -36,7 +36,7 @@ class NeuronSetsWidget(QWidget):
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Set name")
         row.addWidget(self.name_edit)
-        self.create_button = QPushButton("Create Set from Filters")
+        self.create_button = QPushButton("Create Set from Query")
         self.create_button.clicked.connect(self.create_set)
         row.addWidget(self.create_button)
         layout.addLayout(row)
@@ -53,9 +53,9 @@ class NeuronSetsWidget(QWidget):
         layout.addWidget(self.summary_table)
         actions = (
             ("Show Members", self.show_members),
-            ("Load Rule into Filters", self.load_rule),
+            ("Load Query", self.load_rule),
             ("Create Set Heatmap", self.create_heatmap),
-            ("Update Set from Filters", self.update_set),
+            ("Update Set from Query", self.update_set),
             ("Delete Set", self.delete_set),
         )
         for group in (actions[:3], actions[3:]):
@@ -87,15 +87,21 @@ class NeuronSetsWidget(QWidget):
             self.summary_table.setRowCount(len(items))
             for row, item in enumerate(items):
                 name = QTableWidgetItem(item.name)
+                name.setToolTip(item.name)
                 name.setData(Qt.UserRole, item.set_id)
                 self.summary_table.setItem(row, 0, name)
+                try:
+                    count = str(len(self.table.set_members(item.set_id)))
+                except ValueError as exc:
+                    count = "Invalid query"
+                    self.status.setText(str(exc))
+                self.summary_table.setItem(row, 1, QTableWidgetItem(count))
                 self.summary_table.setItem(
                     row,
-                    1,
-                    QTableWidgetItem(str(len(item.rule.members(self.table._entries)))),
-                )
-                self.summary_table.setItem(
-                    row, 2, QTableWidgetItem(item.rule.description())
+                    2,
+                    QTableWidgetItem(
+                        item.query.description(self.table.query_context())
+                    ),
                 )
                 if selected == item.set_id:
                     self.summary_table.selectRow(row)
@@ -105,7 +111,10 @@ class NeuronSetsWidget(QWidget):
     def _save(self, set_id=None):
         try:
             item = self.table.neuron_sets.save(
-                self.name_edit.text(), self.table.annotation_rule(), set_id=set_id
+                self.name_edit.text(),
+                self.table.query(),
+                set_id=set_id,
+                context=self.table.query_context(),
             )
         except ValueError as exc:
             self.status.setText(str(exc))
@@ -145,7 +154,11 @@ class NeuronSetsWidget(QWidget):
         if item is None:
             self.status.setText("Select a set first.")
             return
-        members = item.rule.members(self.table._entries)
+        try:
+            members = self.table.set_members(item.set_id)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
         if not members:
             self.status.setText("The selected set has no neurons in Data.")
             return

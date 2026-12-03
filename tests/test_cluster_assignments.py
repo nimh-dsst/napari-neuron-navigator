@@ -36,7 +36,7 @@ def test_store_keeps_sparse_runs_and_switches_active_assignment() -> None:
     }
 
 
-def test_store_add_result_generates_names_and_durable_provenance() -> None:
+def test_store_add_result_retains_submitted_names_and_durable_provenance() -> None:
     store = ClusterAssignmentStore()
     result = SimpleNamespace(
         neuron_ids=["n1", "n2"],
@@ -47,6 +47,7 @@ def test_store_add_result_generates_names_and_durable_provenance() -> None:
     first = store.add_result(
         result,
         method_name="Soma Location",
+        name="Soma Location 1",
         input_file_ids=["n1", "n2", "n3"],
         run_metadata={"algorithm": "hierarchical"},
         input_scope="selected",
@@ -54,7 +55,9 @@ def test_store_add_result_generates_names_and_durable_provenance() -> None:
     )
     assert first.name == "Soma Location 1"
     store.rename(first.assignment_id, "Spatial groups")
-    second = store.add_result(result, method_name="Soma Location")
+    second = store.add_result(
+        result, method_name="Soma Location", name="Soma Location 2"
+    )
 
     assert first.name == "Spatial groups"
     assert first.column_name == "cluster_soma_location_1"
@@ -80,9 +83,7 @@ def test_store_round_trip_omits_runtime_result_and_preserves_stable_column() -> 
             "region_filter": {
                 "version": 1,
                 "overlap_policy": "exclude_wins",
-                "include_rules": [
-                    {"region_id": 184, "dilation_fraction": 0.2}
-                ],
+                "include_rules": [{"region_id": 184, "dilation_fraction": 0.2}],
                 "exclude_rules": [
                     {
                         "region_id": 500,
@@ -103,8 +104,9 @@ def test_store_round_trip_omits_runtime_result_and_preserves_stable_column() -> 
     assert restored.active.name == "Spatial groups"
     assert restored.active.column_name == old_column
     assert restored.active.label_colors == {3: [0.1, 0.2, 0.3, 1.0]}
-    assert restored.active.run_metadata["region_filter"] == (
-        assignment.run_metadata["region_filter"]
+    assert (
+        restored.active.run_metadata["region_filter"]
+        == (assignment.run_metadata["region_filter"])
     )
     assert restored.active.runtime_result is None
 

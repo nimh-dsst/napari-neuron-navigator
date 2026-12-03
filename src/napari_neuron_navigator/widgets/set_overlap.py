@@ -37,7 +37,7 @@ class SetOverlapWidget(QGroupBox):
         layout = QVBoxLayout(self)
         hint = QLabel(
             "Compare live set membership and spatial regions. Create each set's "
-            "heatmap in Data → Table view: Sets, blur it in Tools, then use "
+            "heatmap in Data → Sets, blur it in Tools, then use "
             "Histogram to threshold each blurred layer into a separate mask. "
             "Choose those masks below; spatial results depend on sigma and thresholds."
         )
@@ -88,9 +88,12 @@ class SetOverlapWidget(QGroupBox):
 
     def refresh(self):
         items = self.table.neuron_sets.sets()
-        signature = tuple(
-            (s.set_id, s.name, s.rule.members(self.table._entries)) for s in items
-        )
+        try:
+            signature = tuple((s.set_id, s.name, self.table.set_members(s.set_id)) for s in items)
+        except ValueError as exc:
+            self.invalidate()
+            self.status.setText(str(exc))
+            signature = None
         if signature != self._signature:
             self._signature = signature
             self.invalidate()
@@ -133,9 +136,9 @@ class SetOverlapWidget(QGroupBox):
             self.table.neuron_sets.get(c.currentData()) for c in self.set_combos
         ]
         if not all(definitions):
-            raise ValueError("Define two sets in Data → Table view: Sets first.")
+            raise ValueError("Define two sets in Data → Sets first.")
         return [
-            {**s.to_state(), "file_ids": list(s.rule.members(self.table._entries))}
+            {**s.to_state(), "file_ids": list(self.table.set_members(s.set_id))}
             for s in definitions
         ]
 

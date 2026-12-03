@@ -23,30 +23,18 @@ from napari_neuron_navigator.neuron_table_ops import (
 
 
 @pytest.mark.parametrize(
-    ("label", "tags", "label_filter", "tag_filter", "expected"),
+    "tags,selected,expected",
     [
-        ("IT-like", ("TH", "keep"), None, None, True),
-        ("IT-like", ("TH", "keep"), "IT-like", "TH", True),
-        ("PT-like", ("TH",), "IT-like", "TH", False),
-        ("IT-like", ("CP",), "IT-like", "TH", False),
-        ("IT-like", ("TH ipsilateral",), None, "TH", False),
-        ("IT-like", ("th",), None, "TH", False),
-        ("IT-like", ("TH",), "IT", None, False),
-        ("", (), "", "", True),
-        ("IT-like", (), "", None, False),
-        ("", ("TH",), "", "", False),
-        ("IT-like", (), None, "", True),
+        (("TH", "keep"), None, True),
+        (("TH",), "TH", True),
+        (("TH ipsilateral",), "TH", False),
+        (("th",), "TH", False),
+        ((), "", True),
+        (("TH",), "", False),
     ],
 )
-def test_annotation_filters_match_exact_values_and_combine_with_and(
-    label, tags, label_filter, tag_filter, expected
-):
-    assert (
-        annotation_matches(
-            label, tags, label_filter=label_filter, tag_filter=tag_filter
-        )
-        is expected
-    )
+def test_annotation_filters_match_exact_tags(tags, selected, expected):
+    assert annotation_matches(tags, tag_filter=selected) is expected
 
 
 @pytest.mark.parametrize(
@@ -61,7 +49,7 @@ def test_annotation_filters_match_exact_values_and_combine_with_and(
     ],
 )
 def test_multiple_tag_modes(tags, selected, mode, expected):
-    assert annotation_matches("", tags, tag_filter=selected, tag_match=mode) is expected
+    assert annotation_matches(tags, tag_filter=selected, tag_match=mode) is expected
 
 
 @pytest.mark.parametrize(
@@ -75,7 +63,7 @@ def test_multiple_tag_modes(tags, selected, mode, expected):
     ],
 )
 def test_tag_count_counts_all_distinct_tags(tags, count, expected):
-    assert annotation_matches("", tags, tag_count=count) is expected
+    assert annotation_matches(tags, tag_count=count) is expected
 
 
 def test_tag_combination_colors_preserve_overlap_and_file_identity():
@@ -98,9 +86,9 @@ def test_tag_combination_colors_preserve_overlap_and_file_identity():
 
 def test_invalid_tag_search_modes_are_rejected():
     with pytest.raises(ValueError, match="matching mode"):
-        annotation_matches("", (), tag_match="other")
+        annotation_matches((), tag_match="other")
     with pytest.raises(ValueError, match="count filter"):
-        annotation_matches("", (), tag_count="other")
+        annotation_matches((), tag_count="other")
 
 
 def test_added_flags_transition() -> None:
