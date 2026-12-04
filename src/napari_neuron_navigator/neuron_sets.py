@@ -33,11 +33,16 @@ class NeuronSet:
     name: str
     query: NeuronQuery
     set_id: str = field(default_factory=lambda: uuid4().hex)
+    members: tuple[str, ...] | None = None
+    recipe: dict | None = None
+    revisions: tuple[dict, ...] = ()
 
     def __post_init__(self):
         if not self.name.strip() or not self.set_id.strip():
             raise ValueError("Neuron sets need a nonempty name and identifier.")
         object.__setattr__(self, "name", self.name.strip())
+        if self.members is not None:
+            object.__setattr__(self, "members", tuple(sorted(set(map(str, self.members)))))
 
     @property
     def rule(self):
@@ -48,6 +53,9 @@ class NeuronSet:
             "name": self.name,
             "query": self.query.to_state(),
             "set_id": self.set_id,
+            "members": list(self.members) if self.members is not None else None,
+            "recipe": self.recipe,
+            "revisions": list(self.revisions),
         }
 
 
@@ -61,9 +69,16 @@ class NeuronSetStore:
     def get(self, set_id):
         return self._sets.get(set_id)
 
-    def save(self, name, rule, *, set_id=None, context=None):
+    def save(self, name, rule, *, set_id=None, context=None, members=None, recipe=None, revisions=None):
+        previous = self.get(set_id)
+        if revisions is None:
+            revisions = previous.revisions if previous else ()
+            if previous and previous.recipe:
+                revisions = (*revisions, {"name": previous.name, "recipe": previous.recipe,
+                                          "members": list(previous.members or ())})
         item = NeuronSet(
-            name=name, query=rule, **({"set_id": set_id} if set_id else {})
+            name=name, query=rule, members=members, recipe=recipe,
+            revisions=tuple(revisions), **({"set_id": set_id} if set_id else {})
         )
         if any(
             s.name.casefold() == item.name.casefold() and s.set_id != item.set_id
@@ -74,7 +89,7 @@ class NeuronSetStore:
         if context is not None:
             QueryEvaluator(
                 QueryContext(
-                    context.entries, context.assignments, candidates, context.metadata
+                    context.entries, context.assignments, candidates, context.metadata, context.source_id
                 )
             ).set_members(item.set_id)
         self._sets[item.set_id] = item
@@ -84,10 +99,10 @@ class NeuronSetStore:
         self._sets.pop(set_id, None)
 
     def to_state(self):
-        return {"version": 2, "sets": [item.to_state() for item in self.sets()]}
+        return {"version": 3, "sets": [item.to_state() for item in self.sets()]}
 
     def load_state(self, state, *, merge=False):
-        if state.get("version", 1) not in (1, 2):
+        if state.get("version", 1) not in (1, 2, 3):
             raise ValueError("Unsupported neuron set version.")
         incoming = NeuronSetStore()
         for raw in state.get("sets", []):
@@ -96,11 +111,13 @@ class NeuronSetStore:
                 if "query" in raw
                 else annotation_query(raw.get("rule", {}))
             )
-            incoming.save(raw["name"], query, set_id=raw["set_id"])
+            incoming.save(raw["name"], query, set_id=raw["set_id"],
+                          members=raw.get("members"), recipe=raw.get("recipe"),
+                          revisions=raw.get("revisions", ()))
         if merge:
             for item in incoming.sets():
                 if self.get(item.set_id) is None:
-                    self.save(item.name, item.query, set_id=item.set_id)
+                    self._sets[item.set_id] = item
         else:
             self._sets = incoming._sets
 

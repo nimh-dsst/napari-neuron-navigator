@@ -1002,6 +1002,17 @@ def _serialize_colormap(colormap: Any) -> dict[str, Any] | None:
             "name": getattr(colormap, "name", str(colormap)),
         }
 
+    if type(colormap).__name__ == "CyclicLabelColormap":
+        return {
+            "type": "cyclic_label_colormap",
+            "name": colormap.name,
+            "colors": _json_safe(np.asarray(colors, dtype=float)),
+            "seed": float(colormap.seed),
+            "use_selection": bool(colormap.use_selection),
+            "selection": int(colormap.selection),
+            "background_value": int(colormap.background_value),
+        }
+
     interpolation = getattr(colormap, "interpolation", None)
     return {
         "type": "colormap",

@@ -28,7 +28,7 @@ def _wait(app, owner):
 
 
 @pytest.fixture
-def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch):
+def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch, recipe_project):
     from napari_neuron_navigator.db import NeuronDatabase
     from napari_neuron_navigator.widgets.compound_region_query import (
         CONDITION_TERMINUS_COUNT,
@@ -51,6 +51,7 @@ def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch):
     database = NeuronDatabase(source)
     viewer = viewer_model
     owner = NeuronViewerWidget(viewer)
+    recipe_project(owner, source)
     try:
         owner._db, owner._atlas = database, profile_atlas
         owner._whole_parquet_region_selector.set_atlas(profile_atlas)
@@ -67,7 +68,8 @@ def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch):
                 for file_id in table.file_ids()
             }
         )
-        table._entries["mirror-upper.swc"].notes = "Preserve this note"
+        with owner._workflow.change("annotations.edit", {}):
+            table._entries["mirror-upper.swc"].notes = "Preserve this note"
         table.select_file_ids(["mirror-upper.swc"])
         owner._compound_region_query.set_atlas(profile_atlas)
         owner._compound_region_query.set_value(
@@ -179,7 +181,10 @@ def test_zero_matches_leave_all_rows_and_annotations_unchanged(query_owner, qt_a
     )
     owner._run_compound_region_query()
     _wait(qt_app, owner)
-    assert table.export_state() == before
+    after = table.export_state()
+    after.pop("provenance")
+    before.pop("provenance")
+    assert after == before
     owner._populate_neuron_table.assert_not_called()
     assert "Tagged 0 matching" in owner._regions_status_label.text()
 
@@ -192,7 +197,10 @@ def test_membership_change_during_query_discards_annotation_result(query_owner, 
     )
     editor.annotation_input.setText("Must not apply")
     owner._run_compound_region_query()
-    table.remove_file_ids(["mirror-upper.swc"])
+    # Normal edits are gated during a running operation. Simulate an external
+    # context replacement to exercise the additional stale-result guard.
+    with owner._workflow.restoring():
+        table.remove_file_ids(["mirror-upper.swc"])
     before = table.export_state()
     _wait(qt_app, owner)
     assert table.export_state() == before

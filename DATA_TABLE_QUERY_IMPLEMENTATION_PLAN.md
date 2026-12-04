@@ -1,7 +1,8 @@
 # Data Table Query Implementation Plan
 
 Implementation status on 2026-12-03: stages 1–7 are implemented. Stage 8's
-documentation and scripted desktop smoke check are complete; the full revised
+documentation, canonical-source scripted acceptance and query-engine profiling
+are complete; the full revised human-run
 manual use cases remain **Not run**. This plan covers
 [issue 179](https://github.com/nimh-dsst/napari-neuron-navigator/issues/179).
 
@@ -11,12 +12,39 @@ manual use cases remain **Not run**. This plan covers
 | --- | --- | --- |
 | 1 Independent state/query model | Implemented | `neuron_state.py`, `neuron_query.py`; pure query/state tests. |
 | 2 Consolidate annotations into Tags | Implemented | Label/Group columns and writers removed; legacy Group values become tags on import. |
-| 3 Full-query live sets | Implemented | Versioned query definitions, shared full-cohort evaluator, dependency validation, and overlap integration. |
+| 3 Full-query sets | Implemented; membership policy superseded | Complete queries and shared evaluator remain. The provenance plan now makes newly saved sets immutable revisions; v1/v2 legacy live sets remain readable. |
 | 4 Unified query editor | Implemented | Nested all/any rules, text search, named sources, explicit empty selections, and invalid-query feedback. |
 | 5 Columns multiselect | Implemented | Stable field/assignment keys, persistent choices, and all-hidden selection handling. |
 | 6 Required clustering names | Implemented | Analysis and Regional Clustering capture names before computation and reserve them until completion/cancellation. |
-| 7 Persistence/integration | Implemented | Version 4 independent Data state, version 2 set/query definitions, project/enhanced-data adapters, and regression tests. |
-| 8 Documentation/desktop verification | Partial | Updated use cases and user guide; real-data desktop smoke passed. Full UC-007/009/020/021/025/026/027 manual workflows remain pending. |
+| 7 Persistence/integration | Implemented | Version 5 independent Data state, version 3 sets, version 2 queries/assignments, project/enhanced-data adapters, and migration tests. |
+| 8 Documentation/desktop verification | Scripted checks complete; human checks pending | Canonical-source two-clustering recipe rebuilt exactly; full-catalog query benchmark recorded below. Full UC-007/009/020/021/025/026/027 human manual workflows remain pending. |
+
+The later provenance plan is authoritative for saved-set membership and project
+startup. References below to live membership or a future project-folder adapter
+describe the original query-only milestone, rather than work still to implement.
+
+On 2026-12-03, `scripts/verify_set_recipe_workflow.py` exercised a visible napari
+viewer with the full external `isocortex_total_right_brainglobe_flatmap.parquet`
+source and `allen_mouse_25um_v1.2`. MOs including descendants produced 1,898 Data
+neurons. Hierarchical/Ward soma clustering requested and produced ten clusters;
+cluster seven contained 118 neurons. Corrected Pearson voxel correlation with
+hierarchical/average clustering used an explicit 117-neuron manual subset.
+Cluster-derived tags and the final query defined a 19-neuron set. Reopening a
+fresh widget/session and rebuilding reproduced all 19 file IDs exactly, while
+Return to Working Table restored edits made after the saved revision.
+
+The same script profiled a combined tag/cluster/regex query over all 18,621
+catalog file IDs, using synthetic categories solely as benchmark inputs. Across
+30 fresh evaluations, median was 13.56 ms and p95 was 13.89 ms. This measures the
+query engine, not QTableWidget rendering. Source opening/verification took 16.92 s;
+the scientific recipe rebuild took 23.50 s in this run. These are local observations,
+not performance guarantees. The Parquet size/mtime stayed unchanged and no neuron
+Parquet was copied into the project. Dark/light set controls were inspected.
+Local report and screenshots: `/private/tmp/nn-recipe-canonical-completion-v2/`.
+
+The complete automated suite passed with 1,821 tests passed and 9 skipped.
+The final history-count/regional-unassigned adjustments also passed all 28
+focused acceptance/reconstruction/regional-widget checks.
 
 On 2026-12-02, a scripted desktop smoke check exercised a visible napari viewer
 with `allen_mouse_25um_v1.2` and the first 12 catalog neurons from

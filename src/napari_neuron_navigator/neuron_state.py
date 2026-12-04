@@ -126,7 +126,7 @@ def encode_data_state(
     if len({str(row.file_id) for row in rows}) != len(rows):
         raise ValueError("Duplicate file_id values in table state.")
     return {
-        "version": 4,
+        "version": 5,
         "entries": [entry.to_state() for entry in rows],
         "selected_file_ids": list(selected),
         "cluster_assignments": assignments,
@@ -148,8 +148,11 @@ def decode_data_state(state):
     if not isinstance(state, Mapping):
         # Import adapters consistently report malformed state as ValueError.
         raise ValueError("Data table state must be an object.")  # noqa: TRY004
-    if state.get("version", 1) not in (1, 2, 3, 4, "1", "2", "3", "4"):
+    if state.get("version", 1) not in (1, 2, 3, 4, 5, "1", "2", "3", "4", "5"):
         raise ValueError("Unsupported Data table state version.")
+    provenance = state.get("provenance")
+    if provenance is not None and (not isinstance(provenance, Mapping) or provenance.get("version") != 1):
+        raise ValueError("Unsupported Data provenance binding.")
     raw = state.get("entries", ())
     rows = tuple(
         NeuronEntry.from_state(entry)

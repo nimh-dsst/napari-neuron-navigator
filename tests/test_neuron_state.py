@@ -80,7 +80,7 @@ def test_legacy_group_annotations_become_tags_without_losing_metadata(key):
     assert entries[1].tags == ("Reference",)
     assert all(not hasattr(entry, "group") for entry in entries)
     exported = encode_data_state(entries, {}, {}, query, ["tags"])
-    assert exported["version"] == 4
+    assert exported["version"] == 5
     assert all(
         "group" not in row and "neuron_group" not in row for row in exported["entries"]
     )

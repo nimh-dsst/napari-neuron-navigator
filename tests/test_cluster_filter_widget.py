@@ -9,13 +9,14 @@ from napari_neuron_navigator.neuron_query import NeuronQuery, QueryCondition, Qu
 
 
 @pytest.fixture
-def filter_owner(qt_app, viewer_model, monkeypatch):
+def filter_owner(qt_app, viewer_model, monkeypatch, recipe_project):
     from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
 
     monkeypatch.setattr(
         NeuronViewerWidget, "_start_cached_template_autoload", lambda *_: None
     )
     owner = NeuronViewerWidget(viewer_model)
+    recipe_project(owner)
     owner._neuron_table.populate(
         ["subject-a/shared", "subject-b/shared", "subject-c/shared", "unassigned"]
     )

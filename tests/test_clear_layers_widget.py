@@ -10,7 +10,7 @@ import pytest
 
 
 @pytest.fixture
-def scene_owner(qt_app, viewer_model, monkeypatch):
+def scene_owner(qt_app, viewer_model, monkeypatch, recipe_project):
     from napari_neuron_navigator.widgets.neuron_table import NeuronMetadataUpdate
     from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
 
@@ -18,6 +18,7 @@ def scene_owner(qt_app, viewer_model, monkeypatch):
         NeuronViewerWidget, "_start_cached_template_autoload", lambda *_: None
     )
     owner = NeuronViewerWidget(viewer_model)
+    recipe_project(owner)
     file_ids = ["subject-a/shared", "subject-b/shared", "subject-c/shared"]
 
     def node_frame(ids):

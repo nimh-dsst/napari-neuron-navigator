@@ -844,6 +844,7 @@ def test_widget_startup_schedules_cached_template_autoload_without_atlas_load(
         atlas_factory,
     )
     monkeypatch.setattr(NeuronViewerWidget, "_setup_ui", lambda self: None)
+    monkeypatch.setattr(NeuronViewerWidget, "_initialize_recipe_project", lambda self: None)
     monkeypatch.setattr(
         NeuronViewerWidget,
         "_connect_layer_events",

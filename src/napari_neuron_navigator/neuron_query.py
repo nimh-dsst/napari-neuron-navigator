@@ -224,6 +224,7 @@ class QueryContext:
     assignments: Any = None
     sets: Any = None
     metadata: Mapping = field(default_factory=dict)
+    source_id: str | None = None
 
 
 _OPERATORS = {
@@ -289,9 +290,14 @@ class QueryEvaluator:
             item = _get(self.context.sets, identity)
             if item is None:
                 raise NeuronQueryError(f"Missing neuron set: {identity}")
+            recipe = getattr(item, "recipe", None)
+            if recipe and self.context.source_id and recipe["source_id"] != self.context.source_id:
+                raise NeuronQueryError("This set belongs to another Parquet source. Recall it to restore its original context.")
             self._stack.add(identity)
             try:
-                self._sets[identity] = self.evaluate(item.query)
+                pinned = getattr(item, "members", None)
+                self._sets[identity] = (frozenset(pinned) & self.universe if pinned is not None
+                                        else self.evaluate(item.query))
             finally:
                 self._stack.remove(identity)
         return self._sets[identity]

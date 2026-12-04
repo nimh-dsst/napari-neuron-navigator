@@ -33,6 +33,12 @@ from ..analysis.regional_clustering import (
     save_regional_cluster_result,
     save_regional_neuron_group,
 )
+from ..neuron_provenance import ProvenanceError
+from ..provenance_workflow import (
+    capture_project_worker,
+    fail_project_worker,
+    project_result,
+)
 from .collapsible_section import CollapsibleSection
 from .region_filter_editor import RegionFilterEditorWidget
 
@@ -346,6 +352,12 @@ class RegionalClusteringWidget(QWidget):
         worker = RegionalClusteringWorker(
             self._generation, self._source_path, self._atlas, settings
         )
+        try:
+            capture_project_worker(self, worker, name=run_name)
+        except ProvenanceError as exc:
+            self._release_run_name()
+            self.status.setText(str(exc))
+            return
         thread = QThread()
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -368,6 +380,7 @@ class RegionalClusteringWidget(QWidget):
         thread.start()
 
     def cancel(self):
+        fail_project_worker(self, "Regional clustering cancelled")
         self._release_run_name()
         if self._worker is not None:
             # Invalidate even a completion already queued on the GUI thread.
@@ -400,6 +413,7 @@ class RegionalClusteringWidget(QWidget):
             self.progress.setValue(current)
             self.status.setText(message)
 
+    @project_result
     def _finished(self, generation, result):
         if self._closing or generation != self._generation:
             return
@@ -427,6 +441,7 @@ class RegionalClusteringWidget(QWidget):
         self.draw()
 
     def _error(self, generation, message):
+        fail_project_worker(self, message)
         if not self._closing and generation == self._generation:
             self._release_run_name()
             self._running = False

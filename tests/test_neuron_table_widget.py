@@ -1215,7 +1215,7 @@ def test_neuron_table_set_heatmap_layer_names_updates_entries_with_string_fallba
 def test_neuron_table_export_state_has_tag_schema_without_label(real_table_widget):
     _, widget = _filtered_fixture(real_table_widget)
     state = widget.export_state()
-    assert state["version"] == 4
+    assert state["version"] == 5
     assert all("label" not in row for row in state["entries"])
     assert "tags" in state["entries"][0]
     assert "data_query" in state and "column_visibility" in state
@@ -1380,5 +1380,5 @@ def test_neuron_table_named_assignment_columns_preserve_prior_run_and_active_map
         module.Qt.AscendingOrder,
     )
     state = widget.export_state()
-    assert state["version"] == 4
+    assert state["version"] == 5
     assert len(state["cluster_assignments"]["sets"]) == 2

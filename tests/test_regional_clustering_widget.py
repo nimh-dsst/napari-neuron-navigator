@@ -231,7 +231,7 @@ def test_cancel_discards_completion_already_queued_for_publication(regional_widg
 
 
 def test_napari_assignment_report_and_saved_group_handoff(
-    qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch
+    qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch, recipe_project
 ):
     from qtpy.QtWidgets import QScrollArea
 
@@ -245,6 +245,7 @@ def test_napari_assignment_report_and_saved_group_handoff(
     database = NeuronDatabase(source)
     viewer = viewer_model
     owner = NeuronViewerWidget(viewer)
+    recipe_project(owner, source)
     try:
         owner._db, owner._atlas = database, profile_atlas
         owner._neuron_table.populate(list(frame.file_id.unique()))

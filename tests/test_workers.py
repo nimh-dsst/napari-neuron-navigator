@@ -1927,7 +1927,7 @@ def test_soma_cluster_worker_kmeans_uses_synthesized_dendrogram_linkage(monkeypa
     )
     monkeypatch.setattr(
         "napari_neuron_navigator.analysis.clustering.cluster_somas_kmeans",
-        lambda coords, neuron_ids, n_clusters: _make_cluster_result(neuron_ids, [1, 1]),
+        lambda coords, neuron_ids, n_clusters, **kwargs: _make_cluster_result(neuron_ids, [1, 1]),
     )
     monkeypatch.setattr(
         "duckdb.connect",

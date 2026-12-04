@@ -9,6 +9,14 @@ observable behavior rather than implementation details.
 
 ## Running the Manual Tests
 
+Begin each neuron-data workflow by choosing **Data → Project → New Project...**
+and an empty writable folder, or **Open Project...** and an existing recipe
+project. Source loading, Data edits and clustering require this project context.
+The original Parquet stays external. Source verification may take time for large
+files and can be cancelled. Query, annotation, clustering and set-revision changes
+save automatically; **Save Project** also checkpoints app-created layers and
+appearance/comparison settings. These startup steps apply to the use cases below.
+
 Unless a use case says otherwise:
 
 1. From the repository root, launch napari with the development build:
@@ -34,7 +42,7 @@ Unless a use case says otherwise:
 | [UC-006](#uc-006-inspect-and-query-custom-isocortex-layer-regions) | Inspect and query exact terminal regions grouped by Isocortex layer | Not run |
 | [UC-007](#uc-007-refine-and-save-multiple-cluster-assignments) | Preserve a soma clustering and refine selected neurons with a second method | Not run |
 | [UC-008](#uc-008-create-combined-individual-and-enhanced-neuron-heatmaps) | Create combined or individual heatmaps and enhance fine projections in selected layers | Not run |
-| [UC-009](#uc-009-save-and-overwrite-the-current-project) | Save changes back to the current Neuron Navigator project safely | Not run |
+| [UC-009](#uc-009-start-automatically-save-and-reopen-a-project) | Require a project folder, autosave recipes and reopen verified source data | Not run |
 | [UC-010](#uc-010-identify-axon-termini-and-prune-neurons-lacking-them) | Locate termini as childless axon-typed nodes, then select and remove the neurons that have none (see the annotation caution) | Partially run |
 | [UC-011](#uc-011-view-a-depth-free-2d-flatmap-and-per-neuron-vector-traces) | View a plain flatmap with no depth axis as a 2D heatmap or per-neuron vector traces, and place somas in the current render's space | Not run |
 | [UC-012](#uc-012-balance-cortical-depth-against-flat-map-position-when-clustering-somas) | Cluster somas with an isotropic flatmap metric and an explicit cortical-depth weight | Partially run |
@@ -51,7 +59,8 @@ Unless a use case says otherwise:
 | [UC-023](#uc-023-keep-region-surfaces-aligned-when-transposing-axes) | Keep region meshes and cached flatmap surfaces aligned when changing display axes | Not run |
 | [UC-024](#uc-024-report-cohort-neurite-coverage-by-anatomical-region) | Report regional cohort coverage and tag neurons from selected report regions | Not run |
 | [UC-025](#uc-025-cluster-mos-neurons-by-regional-neurite-profiles) | Cluster regional neurite profiles and inspect MOs cohorts with post hoc annotation overlays | Not run |
-| [UC-026](#uc-026-filter-data-rows-by-labels-and-tags) | Search single/multiple Tags, delete Tags, and color annotated neurons while retaining the cohort | Not run |
+| [UC-026](#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns) | Search single/multiple Tags, delete Tags, and color annotated neurons while retaining the cohort | Not run |
+| [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, recall and rebuild them, and compare spatial regions | Not run |
 
 ### UC-001: Download an Allen Mouse Atlas
 
@@ -1201,68 +1210,84 @@ fine projections easier to see without changing the underlying voxel data.
 - Last verified: Never
 - Notes: None
 
-### UC-009: Save and Overwrite the Current Project
+### UC-009: Start, Automatically Save, and Reopen a Project
 
 **Capability**
 
-The user can create a Neuron Navigator project and then save later table, analysis,
-and app-created layer changes back to that same project folder. Replacement is
-confirmed explicitly and publishes a complete new bundle without retaining
-stale files from the previous version.
+Require a dedicated project folder before working with neuron data. Save recipes,
+tags/notes, clustering assignments and set revisions as work proceeds, while
+keeping the source Parquet external. App-created layers and their display settings
+save automatically. Native Data heatmaps retain instructions for rebuilding from
+the original source; other app-created layers retain their array data. Explicit
+checkpoints also retain region appearance, flatmap-cache references and comparison
+settings.
 
 **Prerequisites**
 
-- Load a neuron Parquet containing at least two neurons into **Data** > **SWC
-  Parquet Data**.
-- Add both neurons to **Selected Neurons** and create one app-generated heatmap
-  or mask layer that will be recognizable after a project reload.
-- Choose a writable directory where a new `.nnproj` project folder can be
-  created.
+- A neuron Parquet containing at least two neurons; record its full path.
+- An empty writable project folder and a second empty folder for a copy.
+- For the layer restoration check, a compatible atlas and an app-created heatmap
+  or mask with recognizable data and display settings. Record at least two
+  distinct `file_id` values, preferably sharing a displayed `neuron_id`.
 
 **Steps and expected results**
 
-1. **Action:** With only the neuron Parquet loaded, inspect the project controls
-   under **Data** > **SWC Parquet Data**.
-   **Expected:** **Save Project** is disabled. **Save Project As...**, **Load
-   Project...**, and **Export Enhanced Parquet...** remain available.
-2. **Action:** Click **Save Project As...**, choose a new path named
-   `overwrite_test.nnproj`, and complete the save.
-   **Expected:** The project is created and the status reports **Saved project
-   bundle: overwrite_test.nnproj**. **Save Project** becomes enabled and its
-   tooltip identifies the new project's absolute path.
-3. **Action:** Change a table tag or note, remove the saved heatmap or mask
-   layer, create a different app-generated layer, and click **Save Project**.
-   In **Overwrite Neuron Navigator Project?**, click **Cancel**.
-   **Expected:** The dialog shows the exact current project path, warns that all
-   existing project-folder contents will be replaced, and defaults to
-   **Cancel**. Cancelling starts no save and leaves the on-disk project
-   unchanged.
-4. **Action:** Click **Save Project** again and click **Overwrite**.
-   **Expected:** Progress is shown while saving, both save actions are disabled
-   during serialization, and completion reports **Saved project bundle:
-   overwrite_test.nnproj**. No save-location picker is shown.
-5. **Action:** Close the session, click **Load Project...**, select
-   `overwrite_test.nnproj`, and inspect its table state and app-generated layers.
-   **Expected:** The changed table metadata and replacement layer are restored.
-   The layer removed before overwrite does not return, and no stale project
-   files affect the loaded session.
-6. **Action:** Load a standalone neuron Parquet through **Load...**.
-   **Expected:** **Save Project** becomes disabled because the session is no
-   longer associated with a current project. **Save Project As...** can create
-   another project, and doing so enables **Save Project** for that new folder.
-7. **Action:** Load `overwrite_test.nnproj`, then rename or move that folder
-   outside napari and click **Save Project**.
-   **Expected:** The plugin reports that the current project is unavailable or
-   unrecognized, disables **Save Project**, and does not create or replace any
-   folder. The user can still choose a new destination with **Save Project
-   As...**.
+1. **Action:** Start the plugin and cancel **New Project...**.
+   **Expected:** **Load...**, Data editing and clustering remain disabled.
+2. **Action:** Choose **New Project...** and the empty folder. Also test an
+   unrelated nonempty folder and an unwritable destination.
+   **Expected:** Only a writable dedicated destination starts a project. Its path
+   and save status are visible. Existing unrelated files are preserved.
+3. **Action:** Use **SWC Parquet Data → Load...**, query a region, edit a tag and
+   note, and create a named clustering. Open **View Provenance**.
+   **Expected:** The source reference, exact region query and subsequent operations
+   appear in order. Completed changes report **Saved** without a separate save
+   action. The project folder contains no copied neuron Parquet.
+4. **Action:** Select two neurons and use **Add Heatmap → Single Heatmap**.
+   Create **Individual Heatmaps** as well. Rename one layer, change its opacity,
+   and hide another. Wait for **Saved**, then reopen the folder in a fresh viewer
+   using **Open Project...**, without first clicking **Save Project**. Also test
+   an app-generated mask and an explicit **Save Project** checkpoint.
+   **Expected:** Source verification precedes restoration. Table, assignments,
+   annotations, actual heatmap/mask layers and display settings return. The
+   **Heatmap** column names real layers with the original per-file membership;
+   reopening again adds no duplicate layers. Removing a layer and waiting for
+   **Saved** keeps it removed after reopening. No overwrite dialog is needed.
+   If the recorded atlas is unavailable, the project opens with a visible layer
+   recovery message; load the original atlas and click **Rebuild Layers**.
+   An older project with only native Greek-named heatmaps in the table can recover
+   those layers from its recorded members; a message identifies recovery using
+   default node-count/display settings. Unknown filtered/derived layers without
+   saved data or recipes are reported instead of being guessed.
+5. **Action:** Use **Save Project As...** and the second empty folder.
+   **Expected:** A project copy is created with its external source reference.
+   The original project remains active. Nonempty copy destinations are rejected.
+6. **Action:** Move the source Parquet and reopen the project, or use
+   **Locate Source...**. Try a different file before locating the moved original.
+   **Expected:** Only identical source contents are accepted. Changed contents
+   cannot silently become the original saved revision.
+7. **Action:** Interrupt a running computation, then reopen the project. Separately
+   make the project folder unavailable while saving, then restore it and click
+   **Retry Saving**.
+   **Expected:** Interrupted operations are reported and are not completed results.
+   Save failures block edits; retry restores saving and publishes recoverable work.
+   Opening the same project in a second writer is rejected.
 
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-02
-- Notes: Verified by removing Heatmap layers. Two clusterings were retained.
+- Updated: 2026-12-03
+- Notes: Automated tests exercise startup, storage, recovery and recall, including
+  actual layer rebuilding, automatic saving, display settings, removal, missing
+  atlas recovery, legacy table-only recovery and duplicate displayed neuron IDs.
+  A scripted visible desktop check on 2026-12-03 created one combined and two
+  individual heatmaps, reopened in a fresh viewer without a manual checkpoint,
+  and verified identical voxel data, names, colors, visibility, opacity and
+  per-file memberships. Dark/light controls were inspected. Local evidence:
+  `/private/tmp/project-layer-rebuild-desktop/`. The full automated suite passed
+  with 1,826 passed and 9 skipped. This
+  complete manual workflow has not been exercised in napari.
 
 ### UC-010: Identify Axon Termini and Prune Neurons Lacking Them
 
@@ -3676,14 +3701,14 @@ undoing, and recoloring use explicit action scopes and preserve neuron identity.
   persistence. The complete
   revised workflow still requires an actual napari session.
 
-### UC-027: Define Live Neuron Sets and Compare Their Spatial Regions
+### UC-027: Save Reproducible Neuron Set Revisions and Compare Spatial Regions
 
 **Capability**
 
-Save complete Data queries as named live sets, reuse sets inside queries,
-generate set heatmaps, and compare shared neurons and spatial regions.
-Membership follows the saved rule over the full Data cohort, independently
-of the query currently displayed in the table.
+Save complete Data queries as immutable set recipe revisions, reuse them inside
+queries, generate set heatmaps, and compare shared neurons and spatial regions.
+Each recipe records its original source, cohort queries, annotations and clustering
+inputs. Recall reproduces the saved version; later edits do not alter its membership.
 
 **Prerequisites**
 
@@ -3717,17 +3742,16 @@ of the query currently displayed in the table.
    was captured. The saved set's initial membership equals the original query
    result; changing visible columns or the active clustering does not alter it.
 4. **Action:** Load and edit a set's query/name, then use **Update Set from Query**.
-   Try making it depend on itself, directly and through a second set. Delete a
-   referenced set and inspect its dependents.
-   **Expected:** Updates preserve stable set identity. Cycles are rejected
-   before replacing a definition. A deleted reference produces an invalid-query
-   message and no implicit expansion to all neurons. Deleting a set removes
-   its definition rather than Data rows or tags.
+   Select an older entry in the revision dropdown and click **Recall Set**.
+   **Expected:** Updating creates a new revision and preserves older recipes.
+   Recall restores the earlier table context, query and assignments. A pinned set
+   can use the membership of an earlier revision without introducing a live cycle.
 5. **Action:** Add TH to C, then remove it. Hide A/B with an unrelated Data query
    while inspecting the Sets counts.
-   **Expected:** TH membership changes 2 → 3 → 2 without recreation. Counts
-   still evaluate the entire Data cohort. Genuinely empty sets remain defined;
-   Create Set Heatmap explains when no members are available.
+   **Expected:** The saved TH revision remains at two members. Updating explicitly
+   creates a revision with the new membership. Counts describe the saved revision;
+   Show Members intersects it with the current cohort. Recall restores its full
+   original context. Empty revisions remain defined.
 6. **Action:** For TH and CP separately, select the set and click
    **Create Set Heatmap**. In **Tools → Heatmap Sources**, create separate blurred
    layers with **Gaussian sigma (voxels): 1.00**. In **Histogram → Mask Creation**,
@@ -3747,19 +3771,39 @@ of the query currently displayed in the table.
    source transforms and provenance retained. Disjoint masks produce an empty
    mask and explicit feedback. Stale membership or incompatible spatial
    coordinates block spatial operations and explain which layers to recreate.
-9. **Action:** Save and reload the project and repeat membership comparison.
-   **Expected:** Cohort and annotations restore before saved rules are evaluated.
-   Set IDs, queries, current counts, and dependencies return. No standalone
-   frozen-membership set type is introduced by this workflow.
+9. **Action:** Open **View Provenance**, then **Rebuild from Source**. Reopen the
+   project and repeat recall and membership comparison. Test a changed source or
+   missing recipe artifact, and cancel a rebuild.
+   **Expected:** Rebuild reruns recorded region queries and clustering through the
+   backend, checking member identities and clustering partitions. Divergence,
+   unavailable inputs and cancellation preserve the working table and saved
+   revision. Earlier live sets are identified as legacy; imported state cannot
+   claim computational history that was never recorded.
+10. **Action:** Save a set, make a recognizable later tag/note edit, then recall
+    the older revision. Edit a historical annotation, reopen the project, and
+    click **Return to Working Table**. Inspect **Project History** and the Sets
+    **Verification** column, including after a cancelled or failed rebuild.
+    **Expected:** Recall shows historical annotations; historical edits do not
+    replace the saved working annotation branch. Return restores the later
+    working context. History shows input/output counts, reused/recomputed steps
+    and durable outcomes. Set status distinguishes verified, cancelled, missing
+    input and diverged results.
 
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-02
-- Notes: Automated checks cover live query membership, dependencies, IDs,
-  serialization, layer snapshots, and stale-mask rejection. They do not
-  establish that this complete workflow passed in napari.
+- Updated: 2026-12-03
+- Notes: Canonical-source scripted desktop acceptance passed on 2026-12-03:
+  MOs including descendants yielded 1,898 neurons, hierarchical/Ward soma
+  clustering made ten clusters, cluster seven had 118 members, and a manual
+  117-neuron subset entered corrected Pearson voxel correlation with
+  hierarchical/average clustering. The final tagged 19-neuron set rebuilt with
+  identical file IDs after reopening, and Return to Working Table restored later
+  annotations. Dark/light controls were inspected. Run
+  `pixi run python scripts/verify_set_recipe_workflow.py --source isocortex_total_right_brainglobe_flatmap.parquet --output /private/tmp/recipe-check-new`
+  with a new output folder to repeat. This does not mark the complete human
+  manual procedure as passed.
 
 ### UC-028: Register a Loaded TIF as an Atlas Query Mask
 
@@ -3844,6 +3888,12 @@ keeping neuron traces. Atlas/reference layers, heatmaps, and Data rows remain.
   **Add Heatmap** so their preservation can be checked.
 - Use **Visualization** > **Render Mode** > **Both** to exercise both neuron lines
   and point clouds. Keep **Show in 2D slices** enabled for projection checks.
+- For the large saved-set regression, use a disposable copy of the external
+  `/Users/lawrimorejg/nn_demo` project, its original canonical Parquet reference,
+  and `allen_mouse_25um` version 1.2. The recorded project contains **MOs** (1,898
+  members), **Soma 7 VC 4** (22), and **SS+Strd** (2,033). SS+Strd is disjoint
+  from both other sets. The project/data files are not distributed with this
+  repository; retain an equivalent fixture if that project is unavailable.
 
 **Steps and expected results**
 
@@ -3880,15 +3930,42 @@ keeping neuron traces. Atlas/reference layers, heatmaps, and Data rows remain.
    projections. Every row shows **Added: No**. The Data table, reference layers,
    and heatmaps remain. Repeating a clear causes no error, and neurons can be
    added again normally.
+7. **Action:** Open the regression project copy, select **SS+Strd** in **Sets**,
+   and click **Recall Set**. Select all 2,033 displayed rows and click **Add Soma
+   Only**. Inspect **Project History**, then clear the somas and repeat.
+   **Expected:** The loading indicator completes and **Soma Labels** contains
+   the selected set's soma coordinates keyed by `file_id`. The **Added** column
+   updates in one batch; scene/heatmap cell refreshes create no annotation-edit
+   records. Set membership, tags and notes remain unchanged. A real subsequent
+   tag/note edit still creates one saved annotation operation.
 
 **Manual verification**
 
 - Status: **Not run**
 - Date recorded: **2026-11-12**
+- Updated: **2026-12-03**
 - Notes: Automated checks exercise the Qt menu, independent 2D/3D clearing,
   retained layers and table metadata, repeated clearing, raw soma suppression,
   and adding only selected somas or traces after a partial clear. The complete
-  workflow has not been manually exercised in napari.
+  workflow has not been manually exercised in napari. The large saved-set
+  regression was additionally reproduced and profiled in a visible scripted
+  napari session on 2026-12-03 using a disposable project copy. The original
+  program spent more than 180 seconds updating 22 Added cells, repeatedly
+  recording empty annotation edits, before reaching the soma database query.
+  With the fix, the same recalled SS+Strd set produced all 2,033 soma points in
+  6.27 seconds under profiling; annotation-edit record counts stayed at 460
+  before and after the action. Project opening/source verification (26.03 s)
+  and set recall (15.12 s) were measured separately. Timings are local
+  observations, not performance guarantees. The original project and Parquet
+  were not edited. Evidence is in `/private/tmp/nn-demo-soma-3au_j8ps/`.
+  A second fresh-copy run produced the same 2,033 soma points in 6.00 seconds,
+  again without adding annotation-edit records, and closed the 3D viewer cleanly.
+  Regression tests cover batched updates for 2,033 distinct file IDs sharing a
+  displayed neuron ID and preservation of genuine inline tag/note persistence.
+  The full automated suite passed with 1,828 passed and 9 skipped. The desktop
+  reproduction also exposed and fixed a camera-orientation error when closing
+  a 3D viewer after its final layer is removed; camera-model coverage includes
+  that dimensionality transition.
 
 ## Use-Case Template
 

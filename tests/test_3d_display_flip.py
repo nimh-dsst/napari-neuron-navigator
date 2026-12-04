@@ -77,6 +77,15 @@ def test_3d_correction_camera_model_without_canvas():
                 assert camera.orientation == expected_by_order[order]
             widget._restore_3d_display_flip()
             assert camera.orientation == original
+            # Clearing/closing a 3D viewer drops ndim before ndisplay changes.
+            dims.ndim = 2
+            update()
+            assert camera.orientation == original
+            assert widget._3d_flip_original_orientation is None
+            dims.ndim = 3
+            update()
+            assert camera.orientation == expected_by_order[tuple(dims.displayed)]
+            widget._restore_3d_display_flip()
     """)
     completed = subprocess.run(
         [sys.executable, "-c", script],

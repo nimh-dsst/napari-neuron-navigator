@@ -275,7 +275,7 @@ def test_unmapped_exclusion_and_clustering_defaults(report_widget):
 
 
 def test_regions_tab_tracks_actual_data_selection(
-    qt_app, viewer_model, tmp_path, profile_atlas
+    qt_app, viewer_model, tmp_path, profile_atlas, recipe_project
 ):
     from napari.qt import get_stylesheet
     from qtpy.QtWidgets import QScrollArea
@@ -293,6 +293,7 @@ def test_regions_tab_tracks_actual_data_selection(
     database = NeuronDatabase(source)
     viewer = viewer_model
     widget = NeuronViewerWidget(viewer)
+    recipe_project(widget, source)
     try:
         widget._db = database
         widget._atlas = profile_atlas

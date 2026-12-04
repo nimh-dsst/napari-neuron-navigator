@@ -57,6 +57,13 @@ from ..flatmap_heatmap import (
     FLATMAP_Y_BINS_TOOLTIP,
     MAX_FLATMAP_Y_BINS,
 )
+from ..neuron_provenance import ProvenanceError, json_value
+from ..provenance_workflow import (
+    capture_project_worker,
+    captured_worker_binding,
+    fail_project_worker,
+    project_result,
+)
 from ..region import get_dataset_region_structure_ids
 from .collapsible_section import CollapsibleSection
 from .node_type_selector import NodeTypeSelectorComboBox, node_type_options
@@ -458,7 +465,7 @@ class AnalysisTabWidget(QWidget):
     def set_database(self, db: NeuronDatabase) -> None:
         """Set the database connection."""
         self._db = db
-        self._parquet_path = str(db.parquet_path)
+        self._parquet_path = str(db.parquet_path) if db is not None else None
         self._clear_dendrite_label_restriction()
         self.refresh_available_regions_from_database()
         self._update_button_states()
@@ -2127,6 +2134,15 @@ class AnalysisTabWidget(QWidget):
 
     def _run_clustering_pipeline(self) -> None:
         """Validate and start an exact asynchronous clustering preflight."""
+        workflow = self.__dict__.get("_workflow")
+        if workflow is not None:
+            try:
+                workflow.require_project(source=True)
+                if workflow._pending:
+                    raise ProvenanceError("Finish the running project operation first.")
+            except ProvenanceError as exc:
+                self._progress_label.setText(str(exc))
+                return
         store = self.__dict__.get("_cluster_assignment_store")
         raw_name = self._clustering_name_input.text()
         try:
@@ -2249,8 +2265,14 @@ class AnalysisTabWidget(QWidget):
         )
         self._pending_cluster_context.update(run_name=run_name, name_reservation=reservation)
         try:
+            if workflow is not None:
+                self._recipe_operation_id = workflow.begin("clustering.run", {"name": run_name, "request": json_value(request)})
             self._start_clustering_preflight(request)
+        except ProvenanceError as exc:
+            self._release_pending_run_name()
+            self._progress_label.setText(str(exc))
         except Exception:
+            fail_project_worker(self, "Clustering could not start")
             self._release_pending_run_name()
             raise
 
@@ -2327,6 +2349,7 @@ class AnalysisTabWidget(QWidget):
             node_count > _LARGE_CLUSTER_NODE_THRESHOLD
             and not self._confirm_large_clustering_run(node_count)
         ):
+            fail_project_worker(self, "Clustering cancelled during preflight")
             self._release_pending_run_name()
             self._pending_cluster_context = {}
             self._progress_bar.setVisible(False)
@@ -2453,6 +2476,11 @@ class AnalysisTabWidget(QWidget):
                 **filter_kwargs,
                 **voxel_filter_kwargs,
             )
+        try:
+            capture_project_worker(self, worker, name=request.run_name)
+        except ProvenanceError as exc:
+            self._on_error(str(exc))
+            return
         self._start_background_worker(worker, self._on_correlation_finished)
 
     def _capture_cluster_run_context(
@@ -2865,6 +2893,7 @@ class AnalysisTabWidget(QWidget):
         self._progress_bar.setRange(0, overall_total)
         self._progress_bar.setValue(overall_current)
 
+    @project_result
     def _on_correlation_finished(self, result: ClusterResult) -> None:
         """Handle completed correlation pipeline."""
         finish_start = perf_counter()
@@ -3010,8 +3039,14 @@ class AnalysisTabWidget(QWidget):
         if not run_name:
             raise ValueError("A clustering result needs the name submitted before the run.")
         run_metadata["run_name"] = run_name
+        recipe = captured_worker_binding(self)
+        if recipe is not None:
+            run_metadata["recipe"] = recipe
         if metadata is not None and hasattr(metadata, "extra_metadata"):
-            result.metadata = replace(metadata, extra_metadata={**metadata.extra_metadata, "run_name": run_name})
+            extra = {**metadata.extra_metadata, "run_name": run_name}
+            if recipe is not None:
+                extra["recipe"] = recipe
+            result.metadata = replace(metadata, extra_metadata=extra)
         store.add_result(
             result,
             method_name=method_name,
@@ -3226,6 +3261,7 @@ class AnalysisTabWidget(QWidget):
 
     def _on_error(self, message: str) -> None:
         """Handle worker errors."""
+        fail_project_worker(self, message)
         self._release_pending_run_name()
         self._progress_bar.setVisible(False)
         self._progress_label.setText(f"Error: {message}")

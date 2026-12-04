@@ -68,6 +68,7 @@ from ..neuron_table_ops import (
     tag_combination_colors,
     visibility_for_selected_cluster,
 )
+from ..provenance_workflow import project_change
 from .collapsible_section import CollapsibleSection
 from .neuron_query import MultiSelect, NeuronQueryWidget
 from .neuron_sets import NeuronSetsWidget
@@ -551,11 +552,14 @@ class NeuronTableWidget(QWidget):
         self.columns_changed.emit()
 
     def query_context(self):
+        workflow = self.__dict__.get("_workflow")
+        source_id = workflow.store.data["active_source"] if workflow and workflow.store else None
         return QueryContext(
             self._entries,
             self.__dict__.get("_assignment_store"),
             self.neuron_sets,
             self._query_metadata,
+            source_id,
         )
 
     def set_query_metadata(self, metadata):
@@ -571,6 +575,12 @@ class NeuronTableWidget(QWidget):
     def query(self):
         return self.query_controller.query
 
+    def flush_query_edits(self):
+        if self.query_editor.timer.isActive():
+            self.query_editor.timer.stop()
+            self.set_query(self.query_editor.query())
+
+    @project_change("data.query", lambda self, query: {"query": query.to_state()})
     def set_query(self, query):
         self.query_controller.query = query
         self._refresh_query_catalog()
@@ -678,6 +688,7 @@ class NeuronTableWidget(QWidget):
         if "query_editor" in self.__dict__:
             self.set_query(NeuronQuery())
 
+    @project_change("cohort.replace")
     def populate(self, file_ids: list[object]) -> None:
         """Fill the table with neurons from a query result.
 
@@ -882,7 +893,9 @@ class NeuronTableWidget(QWidget):
         self.state_changed.emit()
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
-        """Update entry metadata after an editable text cell changes."""
+        """Start an annotation transaction only for an actual metadata edit."""
+        # Qt emits this signal for read-only Added/Heatmap cells and sort roles
+        # too. Keep the transaction decorator on the validated mutation below.
         column = item.column()
         field_name = _EDITABLE_METADATA_COLUMNS.get(column)
         if field_name is None:
@@ -896,15 +909,35 @@ class NeuronTableWidget(QWidget):
             return
 
         text = item.text().strip()
-        if field_name == "tags":
-            entry.tags = self._normalise_tags(text)
-            display = self._tags_display(entry.tags)
+        value = self._normalise_tags(text) if field_name == "tags" else text
+        if value == getattr(entry, field_name):
+            return
+        self._commit_metadata_edit(item, file_id, field_name, value)
+
+    @project_change(
+        "annotations.edit",
+        lambda self, item, file_id, field_name, value: {
+            "file_id": str(file_id),
+            "field": field_name,
+        },
+    )
+    def _commit_metadata_edit(
+        self,
+        item: QTableWidgetItem,
+        file_id: object,
+        field_name: str,
+        value: tuple[str, ...] | str,
+    ) -> None:
+        """Persist one edited value, keeping formatting/sort-role signals internal."""
+        setattr(self._entries[file_id], field_name, value)
+        display = self._tags_display(value) if field_name == "tags" else value
+        signals_blocked = self._table.blockSignals(True)
+        try:
             if item.text() != display:
                 item.setText(display)
             item.setData(Qt.UserRole, display.casefold())
-        else:
-            setattr(entry, field_name, text)
-            item.setData(Qt.UserRole, text.casefold())
+        finally:
+            self._table.blockSignals(signals_blocked)
         self.state_changed.emit()
 
     def _file_id_from_row(self, row: int) -> object | None:
@@ -1065,7 +1098,7 @@ class NeuronTableWidget(QWidget):
         cluster_map = self.get_cluster_map()
         for file_id, entry in self._entries.items():
             entry.cluster_id = cluster_map.get(file_id)
-        return encode_data_state(
+        state = encode_data_state(
             self._entries_in_table_order(),
             self.assignment_state(),
             self.neuron_sets.to_state(),
@@ -1075,6 +1108,12 @@ class NeuronTableWidget(QWidget):
             known_columns=sorted(self._known_column_keys),
             metadata=self._query_metadata,
         )
+        workflow = self.__dict__.get("_workflow")
+        if workflow and workflow.store:
+            state["provenance"] = {"version": 1, "project_id": workflow.store.project_id,
+                                   "source_id": workflow.store.data["active_source"],
+                                   "head": workflow.store.head, "annotation_ref": workflow.annotation_ref}
+        return state
 
     def assignment_state(self) -> dict[str, object]:
         """Return the complete named-assignment registry."""
@@ -1245,6 +1284,7 @@ class NeuronTableWidget(QWidget):
         self._refresh_preferred_height(visible_row_count=0)
         self.state_changed.emit()
 
+    @project_change("cohort.retain")
     def retain_file_ids(
         self,
         file_ids: list[object] | tuple[object, ...],
@@ -1258,6 +1298,7 @@ class NeuronTableWidget(QWidget):
         ]
         self._replace_entries(survivors)
 
+    @project_change("cohort.append")
     def append_file_ids(
         self,
         file_ids: Iterable[object],
@@ -1293,6 +1334,7 @@ class NeuronTableWidget(QWidget):
             already_present_file_ids=already_present,
         )
 
+    @project_change("annotations.update")
     def apply_metadata_updates(
         self,
         updates: Mapping[object, NeuronMetadataUpdate],
@@ -1359,6 +1401,7 @@ class NeuronTableWidget(QWidget):
             missing_file_ids=tuple(missing),
         )
 
+    @project_change("cohort.remove")
     def remove_file_ids(
         self,
         file_ids: list[object] | tuple[object, ...],
@@ -1378,6 +1421,7 @@ class NeuronTableWidget(QWidget):
         row_map = self._file_id_to_row_map()
 
         sorting_enabled = self._table.isSortingEnabled()
+        signals_blocked = self._table.blockSignals(True)
         self._table.setSortingEnabled(False)
         try:
             for file_id, added in flags.items():
@@ -1391,6 +1435,7 @@ class NeuronTableWidget(QWidget):
                     self._set_added_cell(row, added)
         finally:
             self._table.setSortingEnabled(sorting_enabled)
+            self._table.blockSignals(signals_blocked)
         self.state_changed.emit()
 
     @staticmethod
@@ -1431,6 +1476,7 @@ class NeuronTableWidget(QWidget):
         row_map = self._file_id_to_row_map()
 
         sorting_enabled = self._table.isSortingEnabled()
+        signals_blocked = self._table.blockSignals(True)
         self._table.setSortingEnabled(False)
         try:
             for file_id in self._entries:
@@ -1445,6 +1491,7 @@ class NeuronTableWidget(QWidget):
                     self._set_heatmap_cell(row, layer_names)
         finally:
             self._table.setSortingEnabled(sorting_enabled)
+            self._table.blockSignals(signals_blocked)
         self.state_changed.emit()
 
     def available_cluster_ids(self) -> list[int]:
@@ -1604,6 +1651,15 @@ class NeuronTableWidget(QWidget):
             and f"Cluster {labels[file_id]}" in selected
         }
 
+    def _cluster_tag_origin(self):
+        name, labels = self._cluster_tag_source()
+        selected = set(self.cluster_tag_selector.selected_tags())
+        return {"origin": {"kind": "cluster_tags", "assignment_id": self.cluster_tag_column_combo.currentData(),
+                           "run_name": name, "cluster_ids": sorted({int(label) for label in labels.values() if label is not None and f"Cluster {label}" in selected}),
+                           "scope": self.tag_action_scope.currentData(), "file_ids": list(map(str, self._tag_action_file_ids())),
+                           "template": "{name}: Cluster {cluster}"}}
+
+    @project_change("annotations.cluster_tags", lambda self: self._cluster_tag_origin())
     def _tag_cluster_members(self) -> None:
         """Append a column-specific membership tag to each matching row in scope."""
         updates = self._cluster_tag_updates(self._tag_action_file_ids())
@@ -1699,6 +1755,7 @@ class NeuronTableWidget(QWidget):
         )
         self._add_tags_status.setVisible(True)
 
+    @project_change("annotations.delete_tags")
     def _delete_checked_tags(self):
         selected = set(self.tag_action_selector.selected_tags())
         removed = {
@@ -1727,6 +1784,7 @@ class NeuronTableWidget(QWidget):
         )
         self._refresh_annotation_filters()
 
+    @project_change("annotations.undo")
     def _undo_tag_deletion(self):
         restored = {
             file_id: NeuronMetadataUpdate(tags=tags)

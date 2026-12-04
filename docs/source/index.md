@@ -170,7 +170,7 @@ Turn **Regex** on to enter a regular expression: `^reviewed$` matches a complete
 tag, while `^(TH|CP)$` matches either tag. Patterns are matched against each tag
 separately. An invalid pattern shows **Query invalid: Invalid regular expression**
 and preserves the query for correction. Search text, field, and Regex setting
-are saved with projects and live sets. Earlier broad searches load under
+are saved with projects and set recipe revisions. Earlier broad searches load under
 Identifiers and annotations, with clustering text excluded.
 
 Tags provide categorical annotations; the former Group annotation field has
@@ -183,6 +183,46 @@ The **Add group** button continues to organize Boolean query rules.
 File ID, and turns Regex off. Missing run/set references remain visible as
 invalid queries until repaired. Filtering preserves the complete Data cohort
 and its annotations.
+
+Before loading neuron data, choose **Data → Project → New Project...** and an
+empty writable folder, or use **Open Project...**. The source Parquet stays
+external; the project stores its content identity and location. Query, tag/note,
+clustering and set-revision changes save automatically. **Save Project** creates
+a checkpoint and saves app-created layers and display settings. Saving errors
+block further edits until **Retry Saving** succeeds.
+
+Expand **Sets** and use **Create Set from Query** to save the original source,
+region/cohort queries, annotations, exact clustering inputs and final query as
+an immutable recipe revision. Later edits do not change that revision's members.
+Tags added from Search results retain the saved search computation and ranking
+when that search was run in this project. Imported results with unavailable
+history are identified as incomplete.
+**Update Set from Query** creates another revision; the revision dropdown retains
+earlier versions. **Recall Set** restores a verified saved context, and **Rebuild
+from Source** reruns recorded computations and checks their membership. Both
+preserve the working context on error or cancellation. **View Provenance** shows
+the recorded steps and counts. **Project History** also shows failed/cancelled
+requests, replay outcomes, and which steps were reused or recomputed. The Sets
+**Verification** column retains the last result. **Return to Working Table**
+restores the saved working context after historical browsing or edits, including
+after project reopening. Use **Locate Source...** to verify a moved original file.
+Legacy imports keep existing annotations and assignments while identifying
+missing earlier computational history; that history cannot be rebuilt by guessing.
+
+Rebuild reconstructs cohort changes, annotation inputs and query results through
+recorded transitions; intermediate Data snapshots are optional caches. All
+required inputs are checked before numerical work begins. Source identity,
+annotation inputs and assignment results remain required records. Data-state
+version 5 reads older states without inventing their missing provenance.
+
+App-created layers save automatically, including names, colors, visibility and
+display settings. Opening a project rebuilds native Data heatmaps from the
+verified Parquet and recorded atlas; other saved layers restore from their array
+data. The **Heatmap** column is refreshed from the restored layers. **Rebuild
+Layers** retries recovery after loading a missing atlas. Older projects retaining
+only native Greek-named heatmaps and their table members can recover those
+node-count volumes with default display settings; the layer status identifies
+that limited recovery. Other missing layer recipes are reported explicitly.
 
 Open **Columns** to check the fields to display, including each named clustering
 column. Tags replace the former Label annotation field. Column choices persist
@@ -198,18 +238,19 @@ untagged neurons; **Set Color...** applies one chosen color to the scope.
 See [UC-026](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns).
 
 Expand **Data → Sets**, enter a name, and use **Create Set from Query** to save
-the complete query as a live cohort, including named clustering, search, and
-other set conditions. **Load Query** restores its conditions; **Update Set from
-Query** retains its identity. **Show Members** queries/selects its current
-members, and **Create Set Heatmap** uses the whole current membership. Set
-cycles are rejected. Definitions evaluate against the whole Data cohort and
-update after annotation/cohort changes. Generated heatmaps retain their
-creation-time source IDs and require rebuilding after membership changes.
+an immutable recipe revision, including named clustering, search, and other set
+conditions. **Load Query** restores its conditions for editing; **Update Set from
+Query** creates another revision while retaining the set's identity. **Show
+Members** queries/selects the chosen revision's members, and **Create Set
+Heatmap** uses that revision's whole membership. Existing version 1/2 live set
+definitions retain their legacy behavior until a reproducible revision is saved.
+Generated heatmaps retain their creation-time source IDs and require rebuilding
+when a different membership is used.
 
 Project-owned query/annotation state is serialized separately from the source
-database. The future required project-folder and default external-Parquet
-reference workflow is tracked separately; current Save Project still creates
-its existing bundle.
+database. A project folder is required before loading data; recipes and completed
+operations save there automatically. The source Parquet stays external by
+default, and **Save Project** writes a checkpoint and app-created display state.
 
 To compare two sets, create each heatmap, blur it in **Tools**, then threshold
 each blurred layer separately in **Histogram → Mask Creation**. In **Tools →
