@@ -10,6 +10,13 @@ import pytest
 
 from napari_neuron_navigator.analysis.clustering import ClusterResult
 from napari_neuron_navigator.cluster_assignments import ClusterAssignmentStore
+from napari_neuron_navigator.neuron_query import (
+    NeuronQuery,
+    NeuronQueryController,
+    QueryCondition,
+    QueryGroup,
+)
+from napari_neuron_navigator.neuron_sets import NeuronSetStore
 
 
 def _import_neuron_table_module():
@@ -77,7 +84,10 @@ def test_populate_notifies_once_with_the_complete_cohort(real_table_widget, file
     selections = []
     widget.state_changed.connect(
         lambda: states.append(
-            (widget.file_ids(), {key: entry.to_state() for key, entry in widget._entries.items()})
+            (
+                widget.file_ids(),
+                {key: entry.to_state() for key, entry in widget._entries.items()},
+            )
         )
     )
     widget.selection_changed.connect(
@@ -89,7 +99,10 @@ def test_populate_notifies_once_with_the_complete_cohort(real_table_widget, file
 
     assert len(states) == 1
     assert states == [
-        (widget.file_ids(), {key: entry.to_state() for key, entry in widget._entries.items()})
+        (
+            widget.file_ids(),
+            {key: entry.to_state() for key, entry in widget._entries.items()},
+        )
     ]
     assert set(states[0][0]) == set(file_ids)
     assert set(states[0][1]) == set(file_ids)
@@ -120,113 +133,6 @@ def test_populate_restores_table_state_after_error(
     assert notifications == []
 
 
-@pytest.mark.parametrize("descending", [False, True])
-def test_label_sort_after_annotation_preserves_neuron_metadata(
-    real_table_widget, descending
-) -> None:
-    module, widget = real_table_widget
-    ranks = [100, 2, 11, 1, 99, 10, 9]
-    ranked_ids = {rank: f"subject-{rank}/shared" for rank in ranks}
-    widget.populate(["reference", *ranked_ids.values()])
-    widget.apply_state(
-        {
-            "entries": [
-                {"file_id": file_id, "notes": f"Notes for {file_id}", "tags": ["keep"]}
-                for file_id in widget.file_ids()
-            ]
-        }
-    )
-    before = {row["file_id"]: row for row in widget.export_state()["entries"]}
-    order = module.Qt.DescendingOrder if descending else module.Qt.AscendingOrder
-    widget._table.sortByColumn(module.COL_LABEL, order)
-    updates = {
-        "reference": module.NeuronMetadataUpdate(group="reference"),
-        **{
-            file_id: module.NeuronMetadataUpdate(
-                label=f"Rank {rank}",
-                group="search result",
-                tags=("Search filters: none",),
-                replace_tag_prefix="Search ",
-            )
-            for rank, file_id in ranked_ids.items()
-        },
-    }
-
-    # Repeating annotation must keep the selected sort and row identities.
-    for _ in range(2):
-        widget.apply_metadata_updates(updates)
-        expected = ["reference", *(ranked_ids[rank] for rank in sorted(ranks))]
-        assert widget.file_ids() == (expected[::-1] if descending else expected)
-        header = widget._table.horizontalHeader()
-        assert header.sortIndicatorSection() == module.COL_LABEL
-        assert header.sortIndicatorOrder() == order
-        for row, file_id in widget._iter_rows_with_file_ids():
-            entry = widget._entries[file_id]
-            assert widget._table.item(row, module.COL_LABEL).text() == entry.label
-            assert widget._table.item(row, module.COL_NOTES).text() == entry.notes
-            expected_state = dict(before[file_id])
-            expected_state["group"] = updates[file_id].group
-            if file_id != "reference":
-                expected_state["label"] = updates[file_id].label
-                expected_state["tags"] = ["keep", "Search filters: none"]
-            assert entry.to_state() == expected_state
-
-
-def test_label_sort_tracks_edits_restore_and_rebuild(real_table_widget) -> None:
-    module, widget = real_table_widget
-    widget.import_state(
-        {
-            "version": 1,
-            "entries": [
-                {"file_id": "subject-a/shared", "label": "Rank 10", "notes": "A"},
-                {"file_id": "subject-b/shared", "label": "Rank 2", "notes": "B"},
-                {"file_id": "reference", "label": "Reference", "group": "reference"},
-            ],
-        }
-    )
-    widget._table.sortByColumn(module.COL_LABEL, module.Qt.AscendingOrder)
-    assert widget.file_ids() == ["subject-b/shared", "subject-a/shared", "reference"]
-
-    # Edit through Qt, as the cell editor does, while Label sorting is active.
-    row = widget._file_id_to_row("subject-a/shared")
-    item = widget._table.item(row, module.COL_LABEL)
-    assert item.flags() & module.Qt.ItemIsEditable
-    item.setText("Rank 1")
-    assert widget.file_ids() == ["subject-a/shared", "subject-b/shared", "reference"]
-    assert widget._entries["subject-a/shared"].label == "Rank 1"
-    assert widget._entries["subject-b/shared"].label == "Rank 2"
-
-    restored_entry = widget._entries["subject-a/shared"].to_state()
-    restored_entry["label"] = "Rank 100"
-    widget.apply_state({"entries": [restored_entry]})
-    expected = ["subject-b/shared", "subject-a/shared", "reference"]
-    assert widget.file_ids() == expected
-    widget.select_file_ids(["subject-a/shared"])
-    saved = widget.export_state()
-    widget.import_state(saved)
-    widget.refresh_cluster_assignments()
-    assert widget.file_ids() == expected
-    assert widget.export_state() == saved
-    assert widget._entries["subject-a/shared"].notes == "A"
-    assert widget._entries["subject-b/shared"].notes == "B"
-
-
-def test_label_sort_does_not_change_other_columns(real_table_widget) -> None:
-    module, widget = real_table_widget
-    widget.populate(["n2", "n10"])
-    updates = {
-        file_id: module.NeuronMetadataUpdate(label=label, group=label)
-        for file_id, label in [("n2", "Sample 2"), ("n10", "Sample 10")]
-    }
-    widget.apply_metadata_updates(updates)
-    widget._table.sortByColumn(module.COL_LABEL, module.Qt.AscendingOrder)
-    assert widget.file_ids() == ["n2", "n10"]
-    widget._table.sortByColumn(module.COL_GROUP, module.Qt.AscendingOrder)
-    widget.apply_metadata_updates(updates)
-    assert widget.file_ids() == ["n10", "n2"]
-    assert widget._table.horizontalHeader().sortIndicatorSection() == module.COL_GROUP
-
-
 def _filtered_fixture(real_table_widget):
     from qtpy.QtWidgets import QApplication
 
@@ -236,19 +142,16 @@ def _filtered_fixture(real_table_widget):
             "entries": [
                 {
                     "file_id": "subject-a/shared",
-                    "label": "Rank 2",
                     "tags": ["TH", "keep"],
                     "cluster_id": 1,
                 },
                 {
                     "file_id": "subject-b/shared",
-                    "label": "Rank 2",
                     "tags": ["CP"],
                     "cluster_id": 1,
                 },
                 {
                     "file_id": "subject-c/shared",
-                    "label": "Rank 10",
                     "tags": ["TH"],
                     "cluster_id": 2,
                 },
@@ -260,6 +163,29 @@ def _filtered_fixture(real_table_widget):
     return module, widget
 
 
+def _tags(widget, value):
+    if value is None:
+        condition = None
+    elif value == "":
+        condition = QueryCondition("tags", "empty", key="test_tags")
+    else:
+        values = (value,) if isinstance(value, str) else tuple(value)
+        condition = QueryCondition("tags", "all", values, key="test_tags")
+    widget.set_query(widget.query().with_condition("test_tags", condition))
+    widget.tag_action_selector.set_selection(value)
+
+
+def _rank2(widget):
+    widget.set_query(
+        widget.query().with_condition(
+            "test_ids",
+            QueryCondition(
+                "files", "in", ("subject-a/shared", "subject-b/shared"), key="test_ids"
+            ),
+        )
+    )
+
+
 def _shown(widget):
     return {
         file_id
@@ -268,35 +194,15 @@ def _shown(widget):
     }
 
 
-def test_label_tag_selectors_filter_rows_without_modifying_cohort(real_table_widget):
-    from qtpy.QtWidgets import QApplication
-
+def test_tag_query_filters_rows_without_modifying_cohort(real_table_widget):
     module, widget = _filtered_fixture(real_table_widget)
     before = {key: value.to_state() for key, value in widget._entries.items()}
-    ids = set(widget.file_ids())
-    assert [
-        widget.label_filter_combo.itemData(i)
-        for i in range(widget.label_filter_combo.count())
-    ] == [None, "", "Rank 2", "Rank 10"]
-    assert (
-        widget.tag_filter_combo.itemText(widget.tag_filter_combo.findData("TH"))
-        == "TH (2)"
-    )
-    widget.label_filter_combo.setCurrentIndex(
-        widget.label_filter_combo.findData("Rank 2")
-    )
-    assert _shown(widget) == {"subject-a/shared", "subject-b/shared"}
-    widget.tag_filter_combo.setCurrentIndex(widget.tag_filter_combo.findData("TH"))
-    assert _shown(widget) == {"subject-a/shared"}
-    assert widget._filter_summary_label.text() == "Showing 1 of 4 neurons"
-    widget._table.sortByColumn(module.COL_LABEL, module.Qt.DescendingOrder)
-    QApplication.processEvents()
-    assert _shown(widget) == {"subject-a/shared"}
-    assert set(widget.file_ids()) == ids
+    _tags(widget, "TH")
+    assert _shown(widget) == {"subject-a/shared", "subject-c/shared"}
+    widget._table.sortByColumn(module.COL_TAGS, module.Qt.DescendingOrder)
     assert {key: value.to_state() for key, value in widget._entries.items()} == before
-    widget.clear_annotation_filters()
-    assert _shown(widget) == ids
-    assert widget._filter_summary_label.text() == "Showing 4 of 4 neurons"
+    widget.clear_query()
+    assert _shown(widget) == set(before)
 
 
 def test_annotation_filters_intersect_cluster_and_manual_heatmap_filters(
@@ -306,15 +212,11 @@ def test_annotation_filters_intersect_cluster_and_manual_heatmap_filters(
     widget.apply_filters(
         module.ClusterFilterSelection({2}), ["subject-a/shared", "subject-c/shared"]
     )
-    widget.tag_filter_combo.setCurrentIndex(widget.tag_filter_combo.findData("TH"))
+    _tags(widget, "TH")
     assert _shown(widget) == {"subject-c/shared"}
-    widget.label_filter_combo.setCurrentIndex(
-        widget.label_filter_combo.findData("Rank 2")
-    )
+    _rank2(widget)
     assert _shown(widget) == set()
-    widget.clear_annotation_filters()
-    assert _shown(widget) == {"subject-c/shared"}
-    widget.apply_filters(module.ClusterFilterSelection())
+    widget.clear_query()
     assert len(_shown(widget)) == 4
 
 
@@ -322,38 +224,22 @@ def test_annotation_filter_empty_values_and_annotation_updates(real_table_widget
     from qtpy.QtWidgets import QApplication
 
     module, widget = _filtered_fixture(real_table_widget)
-    widget.label_filter_combo.setCurrentIndex(widget.label_filter_combo.findData(""))
-    widget.tag_filter_combo.setCurrentIndex(widget.tag_filter_combo.findData(""))
+    _tags(widget, "")
     assert _shown(widget) == {"unannotated"}
     widget.apply_metadata_updates(
-        {
-            "unannotated": module.NeuronMetadataUpdate(
-                label="New label", tags=("New tag",)
-            )
-        }
+        {"unannotated": module.NeuronMetadataUpdate(tags=("New tag",))}
     )
     QApplication.processEvents()
     assert _shown(widget) == set()
-    assert widget.label_filter_combo.findData("New label") >= 0
-    assert widget.tag_filter_combo.findData("New tag") >= 0
-    widget.label_filter_combo.setCurrentIndex(
-        widget.label_filter_combo.findData("New label")
-    )
-    widget.tag_filter_combo.setCurrentIndex(widget.tag_filter_combo.findData("New tag"))
+    assert "New tag" in dict(widget.query_editor.catalog["tags"])
+    _tags(widget, "New tag")
     assert _shown(widget) == {"unannotated"}
     widget.apply_metadata_updates(
-        {
-            "unannotated": module.NeuronMetadataUpdate(
-                label="Edited label", replace_tag_prefix="New "
-            )
-        }
+        {"unannotated": module.NeuronMetadataUpdate(replace_tag_prefix="New ")}
     )
     QApplication.processEvents()
     assert _shown(widget) == set()
-    assert widget.label_filter_combo.currentData() == "New label"
-    assert widget.tag_filter_combo.currentData() == "New tag"
-    assert widget.label_filter_combo.currentText() == "New label (0)"
-    assert widget.tag_filter_combo.currentText() == "New tag (0)"
+    assert widget.query().root.children[-1].values == ("New tag",)
 
 
 def test_filter_options_follow_inline_edits_and_new_cohorts_reset_filters(
@@ -365,20 +251,14 @@ def test_filter_options_follow_inline_edits_and_new_cohorts_reset_filters(
     row = widget._file_id_to_row("subject-a/shared")
     widget._table.item(row, module.COL_TAGS).setText("TH, Added manually")
     QApplication.processEvents()
-    assert widget.tag_filter_combo.findData("Added manually") >= 0
-    widget.tag_filter_combo.setCurrentIndex(
-        widget.tag_filter_combo.findData("Added manually")
-    )
-    assert _shown(widget) == {"subject-a/shared"}
+    assert "Added manually" in dict(widget.query_editor.catalog["tags"])
+    _tags(widget, "Added manually")
     widget.remove_file_ids(["subject-a/shared"])
     QApplication.processEvents()
     assert _shown(widget) == set()
-    assert widget.tag_filter_combo.currentText() == "Added manually (0)"
     widget.populate(["replacement"])
     QApplication.processEvents()
-    assert widget.label_filter_combo.currentData() is None
-    assert widget.tag_filter_combo.currentData() is None
-    assert widget.tag_filter_combo.findData("Added manually") == -1
+    assert widget.query() == NeuronQuery()
     assert _shown(widget) == {"replacement"}
     widget.clear()
     QApplication.processEvents()
@@ -392,7 +272,7 @@ def test_filters_notify_selected_cohort_changes_without_selecting_hidden_neurons
     widget.select_file_ids(widget.file_ids())
     selections = []
     widget.selection_changed.connect(selections.append)
-    widget.tag_filter_combo.setCurrentIndex(widget.tag_filter_combo.findData("TH"))
+    _tags(widget, "TH")
     assert set(widget.get_selected_file_ids()) == {
         "subject-a/shared",
         "subject-c/shared",
@@ -430,13 +310,15 @@ def test_typed_tags_apply_to_sorted_selection_and_persist(
                 expected["tags"]
             )
         assert set(widget.get_selected_file_ids()) == selected
-        assert widget._table.horizontalHeader().sortIndicatorSection() == module.COL_TAGS
+        assert (
+            widget._table.horizontalHeader().sortIndicatorSection() == module.COL_TAGS
+        )
         assert widget._table.horizontalHeader().sortIndicatorOrder() == order
 
     assert len(notifications) == 2
     assert not widget._table.isColumnHidden(module.COL_TAGS)
     assert widget._add_tags_status.text() == "Applied tags to 2 selected row(s)."
-    assert widget.tag_filter_combo.findData("Reviewed manually") >= 0
+    assert widget.tag_action_selector.findData("Reviewed manually") >= 0
     saved = widget.export_state()
     widget.import_state(saved)
     assert widget.export_state() == saved
@@ -449,7 +331,7 @@ def test_typed_tags_skip_hidden_and_unselected_rows(real_table_widget):
     _, widget = _filtered_fixture(real_table_widget)
     # Qt can retain hidden selected indexes after filtering.
     widget.select_file_ids(widget.file_ids())
-    widget.tag_filter_combo.set_selection("TH")
+    _tags(widget, "TH")
     widget.tag_action_scope.setCurrentIndex(widget.tag_action_scope.findData("table"))
     widget.tag_entry_input.setText("Reviewed")
     widget.add_tags_button.click()
@@ -488,7 +370,7 @@ def test_typed_tags_require_nonempty_input_and_selection(real_table_widget):
 
 def test_typed_tags_refresh_filters_when_selection_stops_matching(real_table_widget):
     _, widget = _filtered_fixture(real_table_widget)
-    widget.tag_filter_combo.set_selection("")  # No tags.
+    _tags(widget, "")  # No tags.
     widget.select_file_ids(["unannotated"])
     widget.tag_entry_input.setText("Reviewed")
     widget.add_tags_button.click()
@@ -496,9 +378,9 @@ def test_typed_tags_refresh_filters_when_selection_stops_matching(real_table_wid
     assert _shown(widget) == set()
     assert widget.get_selected_file_ids() == []
     assert not widget.add_tags_button.isEnabled()
-    assert widget.tag_filter_combo.currentText() == "No tags (0)"
+    assert widget.query().root.children[-1].operator == "empty"
     widget.clear_annotation_filters()
-    widget.tag_filter_combo.set_selection("Reviewed")
+    _tags(widget, "Reviewed")
     assert _shown(widget) == {"unannotated"}
 
 
@@ -566,9 +448,7 @@ def test_cluster_tags_use_chosen_column_and_scope_preserving_metadata(
     widget._table.sortByColumn(module.COL_TAGS, module.Qt.DescendingOrder)
     QApplication.processEvents()
     widget.select_file_ids(["subject-b/shared", "subject-c/shared"])
-    widget.label_filter_combo.setCurrentIndex(
-        widget.label_filter_combo.findData("Rank 2")
-    )
+    _rank2(widget)
     widget.tag_action_scope.setCurrentIndex(widget.tag_action_scope.findData(scope))
     before = {fid: entry.to_state() for fid, entry in widget._entries.items()}
     before_assignments = widget._assignment_store.to_state()
@@ -683,13 +563,13 @@ def test_cluster_tagging_refreshes_tag_filters_and_appends_other_column_tags(
 
     _, widget, earlier, active = _cluster_tag_fixture(real_table_widget)
     # A selected cluster 0 is a real membership; unassigned is excluded.
-    widget.tag_filter_combo.set_selection("")
+    _tags(widget, "")
     widget.cluster_tag_selector.set_selection(("Cluster 0",))
     widget.tag_cluster_members_button.click()
     assert widget._entries[7].tags == ("Voxel Correlation 1: Cluster 0",)
     assert _shown(widget) == {"unannotated"}
     assert not widget.tag_cluster_members_button.isEnabled()
-    assert widget.tag_filter_combo.findData("Voxel Correlation 1: Cluster 0") >= 0
+    assert widget.tag_action_selector.findData("Voxel Correlation 1: Cluster 0") >= 0
     widget.clear_annotation_filters()
     widget.cluster_tag_column_combo.setCurrentIndex(
         widget.cluster_tag_column_combo.findData(earlier.assignment_id)
@@ -707,29 +587,25 @@ def test_cluster_tagging_refreshes_tag_filters_and_appends_other_column_tags(
     assert widget._entries[7].tags[0] == "Voxel Correlation 1: Cluster 0"
 
 
-def test_multi_tag_selector_search_modes_and_cardinality(real_table_widget):
+def test_multi_tag_query_modes_and_cardinality(real_table_widget):
     _, widget = _filtered_fixture(real_table_widget)
-    widget.tag_filter_combo.set_selection(("TH", "CP"))
-    assert _shown(widget) == set()  # All checked tags is the default.
-    assert widget.tag_filter_combo.currentText() == "2 tags selected"
-    widget.tag_match_combo.setCurrentIndex(widget.tag_match_combo.findData("any"))
-    assert _shown(widget) == {
-        "subject-a/shared",
-        "subject-b/shared",
-        "subject-c/shared",
-    }
-    widget.tag_count_combo.setCurrentIndex(widget.tag_count_combo.findData("single"))
-    assert _shown(widget) == {"subject-b/shared", "subject-c/shared"}
-    widget.tag_count_combo.setCurrentIndex(widget.tag_count_combo.findData("multiple"))
-    assert _shown(widget) == {"subject-a/shared"}
-    widget.tag_count_combo.setCurrentIndex(0)
-    widget.tag_filter_combo.set_selection(("TH", "keep"))
-    widget.tag_match_combo.setCurrentIndex(widget.tag_match_combo.findData("exact"))
-    assert _shown(widget) == {"subject-a/shared"}
-    widget.tag_filter_combo.set_selection(("TH",))
-    assert _shown(widget) == {"subject-c/shared"}
-    widget.clear_annotation_filters()
-    widget.tag_count_combo.setCurrentIndex(widget.tag_count_combo.findData("multiple"))
+    for operator, values, expected in [
+        ("all", ("TH", "CP"), set()),
+        (
+            "any",
+            ("TH", "CP"),
+            {"subject-a/shared", "subject-b/shared", "subject-c/shared"},
+        ),
+        ("exact", ("TH", "keep"), {"subject-a/shared"}),
+        ("exact", ("TH",), {"subject-c/shared"}),
+    ]:
+        widget.set_query(
+            NeuronQuery(QueryGroup("all", (QueryCondition("tags", operator, values),)))
+        )
+        assert _shown(widget) == expected
+    widget.set_query(
+        NeuronQuery(QueryGroup("all", (QueryCondition("tag_count", "ge", ("2",)),)))
+    )
     assert _shown(widget) == {"subject-a/shared"}
 
 
@@ -738,7 +614,7 @@ def test_tag_picker_mouse_and_keyboard_keep_multiple_checks(real_table_widget):
     from qtpy.QtWidgets import QApplication
 
     module, widget = _filtered_fixture(real_table_widget)
-    selector = widget.tag_filter_combo
+    selector = widget.tag_action_selector
     widget.show()
     selector.showPopup()
     QApplication.processEvents()
@@ -759,7 +635,7 @@ def test_tag_picker_mouse_and_keyboard_keep_multiple_checks(real_table_widget):
     selector.hidePopup()
     selector.set_selection("")
     assert selector.selected_tags() == ()
-    assert _shown(widget) == {"unannotated"}
+    assert _shown(widget) == set(widget.file_ids())
 
 
 @pytest.mark.parametrize(
@@ -777,13 +653,11 @@ def test_delete_tags_scope_and_undo_preserve_other_metadata(
 
     module, widget = _filtered_fixture(real_table_widget)
     before = {key: entry.to_state() for key, entry in widget._entries.items()}
-    widget.tag_filter_combo.set_selection("TH")
+    _tags(widget, "TH")
     if scope == "selected":
         widget.select_file_ids(["subject-c/shared"])
     else:
-        widget.label_filter_combo.setCurrentIndex(
-            widget.label_filter_combo.findData("Rank 2")
-        )
+        _rank2(widget)
     widget.tag_action_scope.setCurrentIndex(widget.tag_action_scope.findData(scope))
     widget.delete_tags_button.click()
     assert set(widget.file_ids()) == set(before)
@@ -819,13 +693,13 @@ def test_tag_deletion_removes_exact_names_and_resets_undo_on_replacement(
         {"subject-a/shared": module.NeuronMetadataUpdate(tags=("TH ipsilateral",))}
     )
     QApplication.processEvents()
-    widget.tag_filter_combo.set_selection(("TH", "keep"))
+    _tags(widget, ("TH", "keep"))
     widget.tag_action_scope.setCurrentIndex(widget.tag_action_scope.findData("table"))
     widget.delete_tags_button.click()
     assert widget._entries["subject-a/shared"].tags == ("TH ipsilateral",)
     assert widget._entries["subject-c/shared"].tags == ()
     assert widget._entries["subject-b/shared"].tags == ("CP",)
-    assert set(widget.tag_filter_combo.selected_tags()) == {"TH", "keep"}
+    assert set(widget.tag_action_selector.selected_tags()) == {"TH", "keep"}
     widget.populate(["new-source"])
     QApplication.processEvents()
     assert not widget.undo_tags_button.isEnabled()
@@ -867,10 +741,8 @@ def test_chosen_tag_color_applies_only_to_scope_and_cancel_is_noop(
 
     module, widget = _filtered_fixture(real_table_widget)
     before = widget.get_full_color_map()
-    widget.tag_filter_combo.set_selection("TH")
-    widget.label_filter_combo.setCurrentIndex(
-        widget.label_filter_combo.findData("Rank 2")
-    )
+    _tags(widget, "TH")
+    _rank2(widget)
     chosen = QColor.fromRgbF(0.2, 0.4, 0.6, 1.0)
     monkeypatch.setattr(module.QColorDialog, "getColor", lambda *_: chosen)
     widget.set_tag_color_button.click()
@@ -1046,6 +918,22 @@ class _DummyTable:
 def _make_widget(module, entries_by_file_id: dict[object, object]):
     widget = module.NeuronTableWidget.__new__(module.NeuronTableWidget)
     widget._entries = dict(entries_by_file_id)
+    widget.query_controller = NeuronQueryController()
+    widget.neuron_sets = NeuronSetStore()
+    widget.query_editor = types.SimpleNamespace(
+        set_query=lambda query: setattr(widget.query_controller, "query", query),
+        query=lambda: widget.query_controller.query,
+        refresh=lambda _catalog: None,
+    )
+    widget._filter_summary_label = types.SimpleNamespace(setText=lambda _text: None)
+    widget._assignment_store = ClusterAssignmentStore()
+    widget._assignment_store.import_legacy(
+        {key: entry.cluster_id for key, entry in entries_by_file_id.items()}
+    )
+    widget._query_metadata = {}
+    widget._query_heatmaps = {}
+    widget._visible_column_keys = {"neuron_name", "tags", "color"}
+    widget._known_column_keys = set()
     widget._table = _DummyTable(
         list(entries_by_file_id.keys()),
         module.Qt.UserRole,
@@ -1053,6 +941,8 @@ def _make_widget(module, entries_by_file_id: dict[object, object]):
     )
     widget.selection_changed = _DummySignal()
     widget.state_changed = _DummySignal()
+    widget.query_changed = _DummySignal()
+    widget.columns_changed = _DummySignal()
     widget.preferred_height_row_counts = []
 
     def _refresh_preferred_height(*, visible_row_count=None) -> None:
@@ -1105,94 +995,6 @@ def test_neuron_table_populate_uses_file_ids_without_subject_values() -> None:
     assert widget.file_ids() == [1, "n2"]
     assert list(widget._entries) == [1, "n2"]
     assert all(not hasattr(entry, "subject") for entry in widget._entries.values())
-
-
-def test_neuron_table_focused_views_show_the_requested_columns() -> None:
-    module = _import_neuron_table_module()
-    store = ClusterAssignmentStore()
-    store.add(
-        name="Soma Location 1",
-        assignments={"n1": 1},
-        input_file_ids=["n1"],
-    )
-    store.add(
-        name="Voxel Correlation 1",
-        assignments={"n1": 2},
-        input_file_ids=["n1"],
-    )
-    widget = _make_widget(
-        module,
-        {"n1": module.NeuronEntry(file_id="n1")},
-    )
-    widget._assignment_store = store
-    widget._cluster_column_by_id = {}
-    widget._configure_cluster_columns()
-
-    expected_headers = {
-        "default": [
-            "Neuron Name",
-            "Soma Location 1",
-            "Voxel Correlation 1 (active)",
-            "Color",
-        ],
-        "notes": [
-            "Neuron Name",
-            "Notes",
-            "Soma Location 1",
-            "Voxel Correlation 1 (active)",
-            "Color",
-        ],
-        "visibility": [
-            "Vis",
-            "Added",
-            "Heatmap",
-            "Neuron Name",
-            "Color",
-        ],
-        "label": [
-            "Neuron Name",
-            "Label",
-            "Group",
-            "Tags",
-            "Soma Location 1",
-            "Voxel Correlation 1 (active)",
-            "Color",
-        ],
-        "sets": [
-            "Neuron Name",
-            "Label",
-            "Tags",
-            "Soma Location 1",
-            "Voxel Correlation 1 (active)",
-            "Color",
-        ],
-        "full": [
-            "Vis",
-            "Added",
-            "Heatmap",
-            "Neuron Name",
-            "Label",
-            "Group",
-            "Tags",
-            "Notes",
-            "Soma Location 1",
-            "Voxel Correlation 1 (active)",
-            "Color",
-        ],
-    }
-
-    assert [
-        definition[0] for definition in module._TABLE_VIEW_DEFINITIONS.values()
-    ] == ["Default", "Notes", "Visibility", "Label", "Sets", "Full"]
-    for view_key, expected in expected_headers.items():
-        widget._current_table_view = view_key
-        widget._apply_table_view()
-        visible_headers = [
-            header
-            for column, header in enumerate(widget._table.headers)
-            if not widget._table.hidden_columns[column]
-        ]
-        assert visible_headers == expected
 
 
 def test_neuron_table_retain_file_ids_preserves_survivor_state() -> None:
@@ -1270,7 +1072,6 @@ def test_neuron_table_append_file_ids_preserves_state_and_deduplicates() -> None
         visible=False,
         added_to_scene=True,
         heatmap_layer_names=("n1 Heatmap",),
-        label="keep",
         notes="preserve",
     )
     widget = _make_widget(module, {"n1": entry})
@@ -1285,7 +1086,6 @@ def test_neuron_table_append_file_ids_preserves_state_and_deduplicates() -> None
     assert widget._entries["n1"].color == [0.1, 0.2, 0.3, 1.0]
     assert widget._entries["n1"].visible is False
     assert widget._entries["n1"].heatmap_layer_names == ("n1 Heatmap",)
-    assert widget._entries["n1"].label == "keep"
     assert widget._entries["n1"].notes == "preserve"
     assert widget.get_selected_file_ids() == ["n1"]
 
@@ -1296,8 +1096,6 @@ def test_apply_metadata_updates_replaces_only_managed_search_tags() -> None:
         file_id="n1",
         color=[0.1, 0.2, 0.3, 1.0],
         visible=False,
-        label="old",
-        group="old group",
         tags=("keep", "Search filters: old"),
         notes="preserve",
     )
@@ -1310,19 +1108,15 @@ def test_apply_metadata_updates_replaces_only_managed_search_tags() -> None:
     summary = widget.apply_metadata_updates(
         {
             "n1": module.NeuronMetadataUpdate(
-                label="Rank 1",
-                group="search result",
                 tags=("Search scope: Current Table", "Search filters: none"),
                 replace_tag_prefix="Search ",
             ),
-            "missing": module.NeuronMetadataUpdate(group="reference"),
+            "missing": module.NeuronMetadataUpdate(tags=("Search role: reference",)),
         }
     )
 
     assert summary.updated_file_ids == ("n1",)
     assert summary.missing_file_ids == ("missing",)
-    assert entry.label == "Rank 1"
-    assert entry.group == "search result"
     assert entry.tags == (
         "keep",
         "Search scope: Current Table",
@@ -1331,7 +1125,7 @@ def test_apply_metadata_updates_replaces_only_managed_search_tags() -> None:
     assert entry.notes == "preserve"
     assert entry.color == [0.1, 0.2, 0.3, 1.0]
     assert entry.visible is False
-    assert len(cell_updates) == 3
+    assert len(cell_updates) == 1
     assert len(widget.state_changed.calls) == 1
 
 
@@ -1374,6 +1168,7 @@ def test_update_cluster_assignments_clears_unassigned_rows() -> None:
         unassigned_neuron_ids=["n2"],
     )
 
+    del widget._assignment_store  # Exercise the legacy row-only adapter.
     widget.update_cluster_assignments(result)
 
     assert widget._entries["n1"].cluster_id == 2
@@ -1417,40 +1212,13 @@ def test_neuron_table_set_heatmap_layer_names_updates_entries_with_string_fallba
     assert len(widget.state_changed.calls) == 1
 
 
-def test_neuron_table_export_state_includes_label_schema_fields() -> None:
-    module = _import_neuron_table_module()
-    widget = _make_widget(
-        module,
-        {
-            "n1": module.NeuronEntry(
-                file_id="n1",
-                color=[0.1, 0.2, 0.3, 1.0],
-                cluster_id=4,
-                visible=False,
-                label="projection",
-                group="A",
-                tags=("axon", "reviewed"),
-                notes="keep",
-            )
-        },
-    )
-
+def test_neuron_table_export_state_has_tag_schema_without_label(real_table_widget):
+    _, widget = _filtered_fixture(real_table_widget)
     state = widget.export_state()
-
-    assert state["entries"] == [
-        {
-            "file_id": "n1",
-            "color": [0.1, 0.2, 0.3, 1.0],
-            "cluster_id": 4,
-            "visible": False,
-            "added_to_scene": False,
-            "heatmap_layer_names": [],
-            "label": "projection",
-            "group": "A",
-            "tags": ["axon", "reviewed"],
-            "notes": "keep",
-        }
-    ]
+    assert state["version"] == 5
+    assert all("label" not in row for row in state["entries"])
+    assert "tags" in state["entries"][0]
+    assert "data_query" in state and "column_visibility" in state
 
 
 def test_neuron_table_apply_state_restores_matching_label_fields() -> None:
@@ -1464,7 +1232,7 @@ def test_neuron_table_apply_state_restores_matching_label_fields() -> None:
     )
     widget._update_visibility_checkbox = lambda row, visible: None
     widget._update_color_swatch_for_row = lambda row, color: None
-    widget._set_cluster_cell = lambda row, cluster_id: None
+    widget._set_cluster_cell = lambda row, cluster_id, **_kwargs: None
     widget._set_text_cell = lambda row, column, text, editable: None
     widget.colors_changed = _DummySignal()
     widget.visibility_changed = _DummySignal()
@@ -1475,7 +1243,6 @@ def test_neuron_table_apply_state_restores_matching_label_fields() -> None:
                 {
                     "file_id": "n1",
                     "subject": "legacy-subject-is-ignored",
-                    "label": "projection",
                     "group": "A",
                     "tags": ["axon"],
                     "notes": "keep",
@@ -1488,14 +1255,12 @@ def test_neuron_table_apply_state_restores_matching_label_fields() -> None:
     )
 
     entry = widget._entries["n1"]
-    assert entry.label == "projection"
-    assert entry.group == "A"
-    assert entry.tags == ("axon",)
+    assert not hasattr(entry, "group")
+    assert entry.tags == ("axon", "A")
     assert entry.notes == "keep"
     assert entry.cluster_id == 9
     assert entry.visible is False
     assert entry.color == [0.9, 0.8, 0.7, 1.0]
-    assert widget._entries["n2"].label == ""
 
 
 def test_neuron_table_apply_filters_intersects_cluster_and_heatmap_filters() -> None:
@@ -1604,13 +1369,16 @@ def test_neuron_table_named_assignment_columns_preserve_prior_run_and_active_map
     widget.refresh_cluster_assignments()
     widget.sort_by_cluster()
 
-    assert widget._table.headers[8:] == [
+    assert widget._table.headers[module.COL_CLUSTER :] == [
         "Soma Location 1",
         "Voxel Correlation 1 (active)",
         "Color",
     ]
     assert widget.get_cluster_map() == {"n1": None, "n2": 1, "n3": 2}
-    assert widget._table.sort_calls[-1] == (9, module.Qt.AscendingOrder)
+    assert widget._table.sort_calls[-1] == (
+        module.COL_CLUSTER + 1,
+        module.Qt.AscendingOrder,
+    )
     state = widget.export_state()
-    assert state["version"] == 2
+    assert state["version"] == 5
     assert len(state["cluster_assignments"]["sets"]) == 2

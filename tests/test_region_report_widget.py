@@ -275,7 +275,7 @@ def test_unmapped_exclusion_and_clustering_defaults(report_widget):
 
 
 def test_regions_tab_tracks_actual_data_selection(
-    qt_app, viewer_model, tmp_path, profile_atlas
+    qt_app, viewer_model, tmp_path, profile_atlas, recipe_project
 ):
     from napari.qt import get_stylesheet
     from qtpy.QtWidgets import QScrollArea
@@ -293,6 +293,7 @@ def test_regions_tab_tracks_actual_data_selection(
     database = NeuronDatabase(source)
     viewer = viewer_model
     widget = NeuronViewerWidget(viewer)
+    recipe_project(widget, source)
     try:
         widget._db = database
         widget._atlas = profile_atlas
@@ -322,12 +323,7 @@ def test_regions_tab_tracks_actual_data_selection(
         assert f"Cohort: {len(cohort)} neurons" in report_widget.status.text()
         assert report_widget.tree.columnWidth(0) >= 300
         widget._neuron_table.apply_metadata_updates(
-            {
-                file_id: NeuronMetadataUpdate(
-                    label="Keep Label", group="Keep Group", tags=("keep",)
-                )
-                for file_id in cohort
-            }
+            {file_id: NeuronMetadataUpdate(tags=("keep",)) for file_id in cohort}
         )
         before = widget._neuron_table.export_state()
         selection_before = widget._neuron_table.get_selected_file_ids()
@@ -349,8 +345,8 @@ def test_regions_tab_tracks_actual_data_selection(
         )
         # A full metadata view is retained, and selected-row cohorts do not
         # shrink or lose report selection when tags are appended.
-        widget._neuron_table._table_view_combo.setCurrentIndex(
-            widget._neuron_table._table_view_combo.findData("full")
+        widget._neuron_table._columns_changed(
+            [key for key, _ in widget._neuron_table._column_choices()]
         )
         report_widget.cohort_combo.setCurrentIndex(1)
         deadline = time.monotonic() + 15
@@ -364,7 +360,9 @@ def test_regions_tab_tracks_actual_data_selection(
             time.sleep(0.01)
         _item(report_widget.tree, 11).setSelected(True)
         report_widget.tag_button.click()
-        assert widget._neuron_table._current_table_view == "full"
+        assert widget._neuron_table._visible_column_keys == {
+            key for key, _ in widget._neuron_table._column_choices()
+        }
         assert report_widget._report.cohort_count == 1
         assert widget._neuron_table.get_selected_file_ids() == selection_before
         widget._tabs.setCurrentIndex(1)

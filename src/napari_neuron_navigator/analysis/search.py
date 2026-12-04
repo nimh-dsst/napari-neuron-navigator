@@ -154,6 +154,7 @@ def _search_context(metadata: Mapping[str, object]) -> dict[str, object]:
         "filter_tags",
         "atlas_name",
         "atlas_resolution_um",
+        "recipe",
     )
     return {key: metadata[key] for key in keys if key in metadata}
 
@@ -392,6 +393,7 @@ class SearchAnnotationRequest:
     ranked_hits: tuple[tuple[str, int], ...]
     filter_tags: tuple[str, ...]
     unavailable_file_ids: tuple[str, ...] = ()
+    source_recipe: dict | None = None
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ import pytest
 
 from napari_neuron_navigator.analysis.region_profile import build_region_profile
 from napari_neuron_navigator.analysis.region_query import RegionSelection
+from napari_neuron_navigator.neuron_query import NeuronQuery, QueryCondition, QueryGroup
 from tests.region_profile_stage0_fixtures import morphology_fixture_frame
 from tests.test_region_profile_stage1 import (
     profile_atlas as profile_atlas,  # noqa: PLC0414
@@ -27,7 +28,7 @@ def _wait(app, owner):
 
 
 @pytest.fixture
-def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch):
+def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch, recipe_project):
     from napari_neuron_navigator.db import NeuronDatabase
     from napari_neuron_navigator.widgets.compound_region_query import (
         CONDITION_TERMINUS_COUNT,
@@ -50,6 +51,7 @@ def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch):
     database = NeuronDatabase(source)
     viewer = viewer_model
     owner = NeuronViewerWidget(viewer)
+    recipe_project(owner, source)
     try:
         owner._db, owner._atlas = database, profile_atlas
         owner._whole_parquet_region_selector.set_atlas(profile_atlas)
@@ -62,13 +64,12 @@ def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch):
         table = owner._neuron_table
         table.apply_metadata_updates(
             {
-                file_id: NeuronMetadataUpdate(
-                    label="Existing label", group="Cohort", tags=("keep",)
-                )
+                file_id: NeuronMetadataUpdate(tags=("keep",))
                 for file_id in table.file_ids()
             }
         )
-        table._entries["mirror-upper.swc"].notes = "Preserve this note"
+        with owner._workflow.change("annotations.edit", {}):
+            table._entries["mirror-upper.swc"].notes = "Preserve this note"
         table.select_file_ids(["mirror-upper.swc"])
         owner._compound_region_query.set_atlas(profile_atlas)
         owner._compound_region_query.set_value(
@@ -99,7 +100,7 @@ def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch):
         database.close()
 
 
-@pytest.mark.parametrize("action", ["tag", "label"])
+@pytest.mark.parametrize("action", ["tag"])
 def test_simple_query_cohort_can_be_annotated_without_replacing_rows(
     query_owner, qt_app, action
 ):
@@ -127,13 +128,11 @@ def test_simple_query_cohort_can_be_annotated_without_replacing_rows(
     owner._populate_neuron_table.assert_not_called()
     assert table._entries["mirror-upper.swc"].to_state() == before["mirror-upper.swc"]
     expected = dict(before["mirror-lower.swc"])
-    if action == "tag":
-        expected["tags"] = ["keep", "MID termini"]
-    else:
-        expected["label"] = "MID termini"
+    expected["tags"] = ["keep", "MID termini"]
     assert table._entries["mirror-lower.swc"].to_state() == expected
     assert table.get_selected_file_ids() == ["mirror-upper.swc"]
-    assert table._current_table_view == "label"
+    assert "tags" in table._visible_column_keys
+    assert "group" not in table._visible_column_keys
     assert "retained all 2 table neurons" in owner._regions_status_label.text()
     assert not owner._region_query_scope_combo.isEnabled()
     assert editor._result_controls.isEnabled()
@@ -182,7 +181,10 @@ def test_zero_matches_leave_all_rows_and_annotations_unchanged(query_owner, qt_a
     )
     owner._run_compound_region_query()
     _wait(qt_app, owner)
-    assert table.export_state() == before
+    after = table.export_state()
+    after.pop("provenance")
+    before.pop("provenance")
+    assert after == before
     owner._populate_neuron_table.assert_not_called()
     assert "Tagged 0 matching" in owner._regions_status_label.text()
 
@@ -195,7 +197,10 @@ def test_membership_change_during_query_discards_annotation_result(query_owner, 
     )
     editor.annotation_input.setText("Must not apply")
     owner._run_compound_region_query()
-    table.remove_file_ids(["mirror-upper.swc"])
+    # Normal edits are gated during a running operation. Simulate an external
+    # context replacement to exercise the additional stale-result guard.
+    with owner._workflow.restoring():
+        table.remove_file_ids(["mirror-upper.swc"])
     before = table.export_state()
     _wait(qt_app, owner)
     assert table.export_state() == before
@@ -275,11 +280,10 @@ def test_query_tags_populate_data_filters_and_themed_controls(
     editor.annotation_input.setText("MID termini")
     owner._run_compound_region_query()
     _wait(qt_app, owner)
-    table.tag_filter_combo.setCurrentIndex(
-        table.tag_filter_combo.findData("MID termini")
-    )
-    table.label_filter_combo.setCurrentIndex(
-        table.label_filter_combo.findData("Existing label")
+    table.set_query(
+        NeuronQuery(
+            QueryGroup("all", (QueryCondition("tags", "all", ("MID termini",)),))
+        )
     )
     shown = {
         file_id
@@ -289,7 +293,7 @@ def test_query_tags_populate_data_filters_and_themed_controls(
     assert shown == {"mirror-lower.swc"}
     assert table._filter_summary_label.text() == "Showing 1 of 2 neurons"
     assert len(table.file_ids()) == 2
-    table.tag_filter_combo.set_selection(("MID termini", "keep"))
+    table.tag_action_selector.set_selection(("MID termini", "keep"))
     assert set(table.get_selected_file_ids()) <= {"mirror-lower.swc"}
     table.tag_tools.set_expanded(True)
     table.delete_tags_button.click()

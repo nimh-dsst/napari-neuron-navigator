@@ -894,6 +894,7 @@ def cluster_somas_kmeans(
     coords: NDArray[np.float64],
     neuron_ids: list[str],
     n_clusters: int = 5,
+    *, random_state: int = 42, n_init: int = 10,
 ) -> ClusterResult:
     """Cluster neurons by soma location using k-means.
 
@@ -920,7 +921,7 @@ def cluster_somas_kmeans(
     reorder = leaves_list(Z)
     dist = squareform(condensed, checks=False).astype(np.float32, copy=False)
 
-    km = KMeans(n_clusters=n_clusters, n_init=10, random_state=42)
+    km = KMeans(n_clusters=n_clusters, n_init=n_init, random_state=random_state)
     labels = km.fit_predict(coords).astype(np.int32) + 1  # 1-indexed like fcluster
 
     actual_k = int(len(np.unique(labels)))

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -93,8 +93,6 @@ def _table_state() -> dict[str, object]:
             {
                 "file_id": "n1",
                 "subject": "s1",
-                "label": "projection",
-                "group": "A",
                 "tags": ["axon", "reviewed"],
                 "notes": "keep",
                 "cluster_id": 3,
@@ -112,8 +110,6 @@ def _subset_table_state() -> dict[str, object]:
             {
                 "file_id": "n3",
                 "subject": "s3",
-                "label": "target",
-                "group": "GPe",
                 "tags": ["filtered"],
                 "notes": "save",
                 "cluster_id": 7,
@@ -121,14 +117,47 @@ def _subset_table_state() -> dict[str, object]:
             {
                 "file_id": "n1",
                 "subject": "s1",
-                "label": "source",
-                "group": "CTX",
                 "tags": ["reviewed"],
                 "notes": "keep",
                 "cluster_id": 2,
             },
         ],
     }
+
+
+def test_legacy_group_is_exported_as_a_tag_without_a_group_annotation_column(tmp_path):
+    source = tmp_path / "source.parquet"
+    output = tmp_path / "tagged.parquet"
+    _write_source_parquet(source)
+    state = _table_state()
+    state["entries"][0]["group"] = "Reference"
+    before = source.read_bytes()
+    export_enhanced_neuron_parquet(source, output, table_state=state)
+    exported = pd.read_parquet(output)
+    assert "neuron_group" not in exported.columns
+    assert json.loads(
+        exported.loc[exported.file_id == "n1", "neuron_tags_json"].iloc[0]
+    ) == ["axon", "reviewed", "Reference"]
+    saved = read_enhanced_parquet_metadata(output)["table_state"]["entries"][0]
+    assert saved["tags"] == ["axon", "reviewed", "Reference"]
+    assert "group" not in saved
+    assert source.read_bytes() == before
+
+
+def test_legacy_parquet_group_column_is_imported_into_tags(tmp_path):
+    source = tmp_path / "legacy.parquet"
+    _write_source_parquet(source)
+    table = pq.read_table(source)
+    table = table.append_column(
+        "neuron_group", pa.array(["Reference", "Reference", "Comparison"])
+    )
+    pq.write_table(table, source)
+    restored = read_enhanced_parquet_metadata(source)["table_state"]["entries"]
+    assert {row["file_id"]: row["tags"] for row in restored} == {
+        "n1": ["Reference"],
+        "n2": ["Comparison"],
+    }
+    assert all("group" not in row for row in restored)
 
 
 def _multi_assignment_table_state() -> dict[str, object]:
@@ -184,7 +213,7 @@ class _DummyColormap:
         self.nan_color = [0.0, 0.0, 0.0, 0.0]
 
 
-def test_export_enhanced_neuron_parquet_round_trips_labels_and_metadata(
+def test_export_enhanced_neuron_parquet_round_trips_tags_and_metadata(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.parquet"
@@ -205,9 +234,8 @@ def test_export_enhanced_neuron_parquet_round_trips_labels_and_metadata(
     )
     assert len(loaded) == 3
     assert all(column in loaded.columns for column in ENHANCED_NEURON_COLUMNS)
-    assert loaded.loc[loaded["file_id"] == "n1", "neuron_label"].unique().tolist() == [
-        "projection"
-    ]
+    assert "neuron_label" not in loaded.columns
+    assert "neuron_group" not in loaded.columns
     cluster_values = (
         loaded.loc[loaded["file_id"] == "n1", "cluster_assignment"]
         .dropna()
@@ -219,7 +247,7 @@ def test_export_enhanced_neuron_parquet_round_trips_labels_and_metadata(
 
     payload = read_enhanced_parquet_metadata(output)
     assert payload["metadata"]["atlas_name"] == "fake_atlas"
-    assert payload["table_state"]["entries"][0]["label"] == "projection"
+    assert payload["table_state"]["entries"][0]["tags"] == ["axon", "reviewed"]
     assert payload["enhanced_columns"] == [
         *ENHANCED_NEURON_COLUMNS,
         "cluster_imported_cluster_assignment",
@@ -237,28 +265,48 @@ def test_project_and_enhanced_parquet_preserve_live_sets_and_mask_snapshot(tmp_p
     state["neuron_sets"] = store.to_state()
     output = tmp_path / "enhanced.parquet"
     export_enhanced_neuron_parquet(source, output, table_state=state)
-    assert read_enhanced_parquet_metadata(output)["table_state"]["neuron_sets"] == store.to_state()
+    assert (
+        read_enhanced_parquet_metadata(output)["table_state"]["neuron_sets"]
+        == store.to_state()
+    )
     snapshot = {**item.to_state(), "file_ids": ["n1"]}
-    layer = _DummyLayer("Region", np.ones((1, 2, 2), dtype=np.uint8), {
-        "mask_query_source": True, "atlas_name": "fake_atlas",
-        "neuron_set": snapshot, "source_file_ids": ["n1"],
-        "sigma": 1.0, "lower_threshold": 0.25,
-    })
+    layer = _DummyLayer(
+        "Region",
+        np.ones((1, 2, 2), dtype=np.uint8),
+        {
+            "mask_query_source": True,
+            "atlas_name": "fake_atlas",
+            "neuron_set": snapshot,
+            "source_file_ids": ["n1"],
+            "sigma": 1.0,
+            "lower_threshold": 0.25,
+        },
+    )
     layer.rotate = np.eye(3)
     layer.shear = (0.0, 0.0, 0.0)
     layer.affine = SimpleNamespace(affine_matrix=np.eye(4))
     intersection = _DummyLayer(
-        "Intersection: A ∩ B", np.array([[[0, 1], [0, 0]]], dtype=np.uint8),
-        {"mask_query_source": True, "mask_operation": "intersection",
-         "atlas_name": "fake_atlas", "source_file_ids": ["n1", "n2"],
-         "source_masks": [
-             {"name": "A", "metadata": layer.metadata},
-             {"name": "B", "metadata": {"source_file_ids": ["n2"], "sigma": 2}},
-         ]},
+        "Intersection: A ∩ B",
+        np.array([[[0, 1], [0, 0]]], dtype=np.uint8),
+        {
+            "mask_query_source": True,
+            "mask_operation": "intersection",
+            "atlas_name": "fake_atlas",
+            "source_file_ids": ["n1", "n2"],
+            "source_masks": [
+                {"name": "A", "metadata": layer.metadata},
+                {"name": "B", "metadata": {"source_file_ids": ["n2"], "sigma": 2}},
+            ],
+        },
     )
     destination = tmp_path / "sets.nnproj"
-    save_project_bundle(destination, source_parquet_path=source, table_state=state,
-                        layers=[layer, intersection], atlas_name="fake_atlas")
+    save_project_bundle(
+        destination,
+        source_parquet_path=source,
+        table_state=state,
+        layers=[layer, intersection],
+        atlas_name="fake_atlas",
+    )
     bundle = load_project_bundle(destination)
     assert bundle.table_state["neuron_sets"] == store.to_state()
     assert bundle.layers[0].metadata["metadata"]["neuron_set"] == snapshot
@@ -423,9 +471,9 @@ def test_read_enhanced_parquet_metadata_accepts_pre_rename_namespace(
     _write_source_parquet(source)
     table = pq.read_table(source)
     metadata = dict(table.schema.metadata or {})
-    metadata[f"{LEGACY_PROJECT_METADATA_PREFIX}metadata_json".encode()] = (
-        json.dumps({"version": "2", "table_state": _table_state()}).encode()
-    )
+    metadata[f"{LEGACY_PROJECT_METADATA_PREFIX}metadata_json".encode()] = json.dumps(
+        {"version": "2", "table_state": _table_state()}
+    ).encode()
     pq.write_table(table.replace_schema_metadata(metadata), source)
 
     payload = read_enhanced_parquet_metadata(source)
@@ -451,9 +499,8 @@ def test_save_project_bundle_writes_only_current_table_neurons(tmp_path: Path) -
     saved = pd.read_parquet(bundle.source_parquet_path)
     assert saved["file_id"].tolist() == ["n3", "n3", "n1", "n1"]
     assert "n2" not in set(saved["file_id"])
-    assert saved.loc[saved["file_id"] == "n3", "neuron_label"].unique().tolist() == [
-        "target"
-    ]
+    assert "neuron_label" not in saved.columns
+    assert "neuron_group" not in saved.columns
     assert saved.loc[
         saved["file_id"] == "n1", "cluster_assignment"
     ].unique().tolist() == [2]
@@ -894,8 +941,10 @@ def test_save_project_bundle_replaces_existing_enhanced_columns(tmp_path: Path) 
         assert schema.names.count(column) == 1
 
     saved = pd.read_parquet(bundle_path / "data" / "source_neurons.parquet")
-    assert set(saved["neuron_label"]) == {"source", "target"}
-    assert set(saved["neuron_group"]) == {"CTX", "GPe"}
+    assert set(saved["neuron_label"]) == {"old"}  # Opaque pre-existing source data.
+    assert set(saved["neuron_group"]) == {
+        "old_group"
+    }  # Opaque pre-existing source data.
     assert set(saved["cluster_assignment"]) == {2, 7}
 
 
@@ -1087,7 +1136,7 @@ def test_save_and_load_project_bundle_preserves_mask_array_and_provenance(
     assert source_sets[0]["derivation"]["lower_threshold"] == 0.5
 
     bundled_schema = pq.read_schema(bundle.source_parquet_path)
-    assert "neuron_label" in bundled_schema.names
+    assert "neuron_label" not in bundled_schema.names
 
 
 def test_project_colormap_payload_restores_image_colormap_kwargs() -> None:

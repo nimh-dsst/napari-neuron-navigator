@@ -59,6 +59,9 @@ class _DummyWidget:
         self._tooltip = ""
         self.geometry_updates = 0
 
+    def setAccessibleName(self, text):
+        self._accessible_name = text
+
     def setEnabled(self, enabled: bool) -> None:
         self._enabled = bool(enabled)
 
@@ -84,7 +87,7 @@ class _DummyLayout:
     def __init__(self, *_args, **_kwargs) -> None:
         self.children: list[object] = []
 
-    def addWidget(self, widget) -> None:
+    def addWidget(self, widget, *_args, **_kwargs) -> None:
         self.children.append(widget)
 
     def addLayout(self, layout) -> None:
@@ -151,6 +154,10 @@ class _DummyLineEdit(_DummyWidget):
         super().__init__()
         self._text = text
         self.editingFinished = _BoundSignal()
+        self.textChanged = _BoundSignal()
+
+    def setPlaceholderText(self, text):
+        self._placeholder = text
 
     def text(self) -> str:
         return self._text
@@ -300,7 +307,7 @@ class _DummyStack(_DummyWidget):
         self.children: list[object] = []
         self.index = 0
 
-    def addWidget(self, widget) -> None:
+    def addWidget(self, widget, *_args, **_kwargs) -> None:
         self.children.append(widget)
 
     def setCurrentIndex(self, index: int) -> None:
@@ -783,6 +790,8 @@ def test_analysis_region_sections_are_collapsed_by_default():
 
     _widget = AnalysisTabWidget(_DummyViewer())
 
+    _widget._clustering_name_input.setText("Test clustering")
+
     titles = [section.title for section in _DummyCollapsibleSection.instances]
     expanded = [section.expanded for section in _DummyCollapsibleSection.instances]
 
@@ -803,6 +812,7 @@ def test_analysis_tab_wraps_content_in_scroll_area():
     """Analysis tab should use a scroll area so the dock can stay bounded."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     assert isinstance(widget._scroll_area, _DummyScrollArea)
     assert widget._scroll_area.widget_resizable is True
@@ -813,6 +823,7 @@ def test_analysis_tab_defaults_to_ward_linkage_and_no_dilation():
     """Analysis clustering controls should start with Ward linkage and 0% dilation."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     assert widget._method_combo.currentText() == "ward"
     assert widget._dilation_spin.value() == 0
@@ -822,6 +833,7 @@ def test_analysis_tab_input_scope_precedes_target_region_summary():
     """Input-neuron scope should appear before the target region summary."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     clustering_labels = [
         child.children[0].text()
@@ -840,6 +852,7 @@ def test_analysis_tab_exposes_bulk_cluster_heatmap_button():
     """Analysis tab should expose a dedicated bulk cluster-heatmap action."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     assert widget._add_all_cluster_heatmaps_btn._text == "Add All Cluster Heatmaps"
     assert not widget._add_all_cluster_heatmaps_btn.isEnabled()
@@ -849,6 +862,7 @@ def test_analysis_tab_defaults_soma_distance_filter_off():
     """Soma-distance heatmap filtering should require an explicit opt-in."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     assert widget._heat_soma_radius_enabled_cb._text == ("Filter by soma distance")
     assert widget._heat_soma_radius_enabled_cb.isChecked() is False
@@ -868,6 +882,7 @@ def test_analysis_tab_defaults_soma_distance_filter_off():
 def test_voxel_node_filters_default_off_and_are_voxel_only() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     assert widget._voxel_node_type_mode_combo.currentData() == "all"
     assert not widget._voxel_node_type_combo.isEnabled()
@@ -884,6 +899,7 @@ def test_voxel_node_filter_builds_independent_type_distance_and_cohort_rules() -
     module = _import_analysis_tab_module()
     AnalysisTabWidget = module.AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._dataset_node_types = (0, 1, 2, 3)
     widget._voxel_node_type_combo.set_options(module.node_type_options((0, 1, 2, 3)))
     widget._voxel_node_type_mode_combo.setCurrentIndex(1)
@@ -904,6 +920,7 @@ def test_voxel_node_filter_builds_independent_type_distance_and_cohort_rules() -
 def test_dendrite_coverage_result_activates_reversible_scope_filter() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._dendrite_scan_scope = "whole"
     coverage = types.SimpleNamespace(
         input_neuron_count=10,
@@ -925,6 +942,7 @@ def test_analysis_tab_export_section_omits_y_label_field():
     """Export Results should no longer expose a separate y-label input."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     assert hasattr(widget, "_export_title_edit")
     assert hasattr(widget, "_export_xlabel_edit")
@@ -1037,6 +1055,7 @@ def test_refresh_analysis_region_selectors_populates_both_selectors_from_dataset
 def test_region_filter_node_types_come_from_loaded_dataset() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = types.SimpleNamespace(
         get_unique_regions=lambda: {"region_id": [184]},
         get_unique_node_types=lambda: (0, 1, 2, 99),
@@ -1172,6 +1191,7 @@ def test_active_cluster_selector_switches_with_scope() -> None:
     """Each clustering input scope should retain its own target selector."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     structures = {
         184: {"name": "Frontal pole", "acronym": "FRP"},
         500: {"name": "Caudoputamen", "acronym": "CP"},
@@ -1206,6 +1226,7 @@ def test_region_filter_editor_copies_defaults_and_keeps_rule_values() -> None:
     """Defaults affect new rules while existing include/exclude rows stay editable."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     editor = widget._current_table_region_filter_editor
     structures = {
         184: {"name": "Frontal pole", "acronym": "FRP"},
@@ -1260,6 +1281,7 @@ def test_region_filter_editor_copies_defaults_and_keeps_rule_values() -> None:
 def test_region_filter_state_is_independent_for_each_input_scope() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     structures = {
         184: {"name": "Frontal pole", "acronym": "FRP"},
         500: {"name": "Caudoputamen", "acronym": "CP"},
@@ -1300,6 +1322,7 @@ def test_region_filter_refresh_retains_parent_rules_and_independent_dilation() -
 
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     editor = widget._whole_parquet_region_filter_editor
     atlas = _FakeAtlas(
         {
@@ -1324,7 +1347,9 @@ def test_region_filter_refresh_retains_parent_rules_and_independent_dilation() -
     assert editor.exclude_selector.get_selected_ids(False) == [68]
     widget._atlas = atlas
     widget._dataset_region_ids = {68, 667}
-    region_filter = editor.region_filter(widget._represented_region_entries_for_selections)
+    region_filter = editor.region_filter(
+        widget._represented_region_entries_for_selections
+    )
     assert region_filter is not None
     assert len(region_filter.include_rules) == len(region_filter.exclude_rules) == 1
     include = region_filter.include_rules[0]
@@ -1425,6 +1450,7 @@ def test_run_clustering_pipeline_current_scope_requires_nonempty_table() -> None
     """Current-table clustering scope should stop before launching workers when empty."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget.set_current_table_file_ids_provider(lambda: [])
@@ -1450,6 +1476,7 @@ def test_run_clustering_pipeline_current_scope_requires_nonempty_table() -> None
 def test_current_table_clustering_allows_no_target_region() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget.set_current_table_file_ids_provider(lambda: ["n1", "n2"])
@@ -1471,6 +1498,7 @@ def test_current_table_clustering_allows_no_target_region() -> None:
 def test_selected_rows_clustering_allows_no_target_region() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget.set_selected_table_file_ids_provider(lambda: ["n2", "n3"])
@@ -1488,6 +1516,7 @@ def test_selected_rows_clustering_allows_no_target_region() -> None:
 def test_current_table_clustering_allows_exclusion_only_region_filter() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     atlas = _FakeAtlas(
         {
             500: {
@@ -1521,6 +1550,7 @@ def test_current_table_clustering_allows_exclusion_only_region_filter() -> None:
 def test_whole_parquet_clustering_still_requires_target_region() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._selected_cluster_region_selection = lambda: None
@@ -1536,6 +1566,7 @@ def test_run_clustering_pipeline_passes_current_table_file_ids_to_clustering() -
     """Current-table clustering should snapshot its table subset for preflight."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget.set_current_table_file_ids_provider(lambda: ["n1", "n2"])
@@ -1563,6 +1594,7 @@ def test_run_clustering_pipeline_passes_selected_row_file_ids_to_clustering() ->
     """Selected Rows should pass only explicit row selections into workers."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget.set_current_table_file_ids_provider(lambda: ["n1", "n2", "n3"])
@@ -1590,6 +1622,7 @@ def test_run_clustering_pipeline_passes_selected_row_file_ids_to_clustering() ->
 def test_ccf_voxel_clustering_passes_selected_row_file_ids() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget.set_selected_table_file_ids_provider(lambda: ["n1", "n3"])
@@ -1614,6 +1647,7 @@ def test_ccf_voxel_clustering_passes_selected_row_file_ids() -> None:
 def test_selected_rows_clustering_requires_at_least_two_rows() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget.set_selected_table_file_ids_provider(lambda: ["n1"])
@@ -1641,6 +1675,7 @@ def _captured_unfiltered_request(widget):
 def test_ccf_pearson_choice_is_snapshotted_before_preflight(monkeypatch, corrected):
     module = _import_analysis_tab_module()
     widget = module.AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     assert not widget._corrected_pearson_cb.isChecked()
     widget._corrected_pearson_cb.setChecked(corrected)
     request = _captured_unfiltered_request(widget)
@@ -1676,6 +1711,7 @@ def test_large_clustering_warning_text_formats_node_count() -> None:
 def test_preflight_at_threshold_launches_without_warning() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     request = _captured_unfiltered_request(widget)
     widget._pending_clustering_request = request
     widget._pending_clustering_preflight = types.SimpleNamespace(
@@ -1694,6 +1730,7 @@ def test_preflight_at_threshold_launches_without_warning() -> None:
 def test_large_preflight_can_cancel_without_launching() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     request = _captured_unfiltered_request(widget)
     widget._pending_clustering_request = request
     widget._pending_clustering_preflight = types.SimpleNamespace(
@@ -1716,6 +1753,7 @@ def test_large_preflight_can_cancel_without_launching() -> None:
 def test_large_preflight_confirmation_launches_prepared_request() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     request = _captured_unfiltered_request(widget)
     voxel_id_map = np.zeros((2, 2, 2), dtype=np.int32)
     widget._pending_clustering_request = request
@@ -1737,6 +1775,7 @@ def test_large_preflight_confirmation_launches_prepared_request() -> None:
 def test_preflight_hands_prepared_region_filter_to_clustering_worker() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     request = _captured_unfiltered_request(widget)
     prepared = object()
     widget._pending_clustering_request = request
@@ -1760,6 +1799,7 @@ def test_preflight_hands_prepared_region_filter_to_clustering_worker() -> None:
 def test_preflight_hands_prepared_voxel_filter_to_clustering_worker() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     request = _captured_unfiltered_request(widget)
     prepared_voxel = object()
     widget._pending_clustering_request = request
@@ -1795,6 +1835,7 @@ def test_flatmap_space_hidden_without_coordinates() -> None:
     """Flat map + Depth must not appear when the Parquet lacks coordinates."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     assert _coord_space_items(widget) == ["CCFv3 Coordinates"]
 
@@ -1803,6 +1844,7 @@ def test_flatmap_space_appears_when_coordinates_present() -> None:
     """Flat map + Depth appears and styles populate when coords are present."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     _enable_flatmap_coords(widget)
 
@@ -1815,6 +1857,7 @@ def test_flatmap_space_removed_when_coordinates_absent() -> None:
     """Losing flatmap coords removes the option and resets to CCFv3 space."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
     widget._coordinate_space_combo.setCurrentText("Flat map + Depth")
     assert widget._current_coordinate_space() == "Flat map + Depth"
@@ -1830,6 +1873,7 @@ def test_flatmap_voxel_keeps_region_filters_and_shows_binning() -> None:
     """Flatmap voxel mode keeps anatomical filters and disables soma settings."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
     widget._clustering_method_combo.setCurrentText("Voxel Correlation")
     widget._coordinate_space_combo.setCurrentText("Flat map + Depth")
@@ -1852,6 +1896,7 @@ def test_flatmap_soma_hides_binning_and_shows_algorithm() -> None:
     """Flat map + Depth soma mode hides binning and shows the algorithm row."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
     widget._coordinate_space_combo.setCurrentText("Flat map + Depth")
     widget._clustering_method_combo.setCurrentText("Soma Location")
@@ -1875,6 +1920,7 @@ def test_depth_scale_is_soma_only_but_ignore_depth_serves_both() -> None:
     """
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
 
     # CCFv3 space has no flat map depth handling at all.
@@ -1901,6 +1947,7 @@ def test_collapsing_depth_disables_the_depth_bin_size() -> None:
     """
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
     widget._coordinate_space_combo.setCurrentText("Flat map + Depth")
     widget._clustering_method_combo.setCurrentText("Voxel Correlation")
@@ -1919,6 +1966,7 @@ def test_collapse_depth_reaches_the_correlation_worker(monkeypatch) -> None:
     """The checkbox must drive the correlation worker, not just the UI."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._parquet_path = "neurons.parquet"
@@ -1958,6 +2006,7 @@ def test_depth_scale_tooltip_states_which_direction_weights_depth() -> None:
     """The tooltip must say which way the knob moves, not just that it exists."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     tooltip = widget._flatmap_depth_scale_spin.toolTip()
     assert "Higher values weight depth MORE" in tooltip
@@ -1975,6 +2024,7 @@ def test_depth_scale_tooltip_disclaims_micron_equivalence() -> None:
     """
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
 
     tooltip = widget._flatmap_depth_scale_spin.toolTip()
     assert "not physical distances" in tooltip
@@ -1986,6 +2036,7 @@ def test_ignoring_depth_disables_the_depth_scale() -> None:
     """A disabled scale makes it obvious the value is no longer in play."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
     widget._coordinate_space_combo.setCurrentText("Flat map + Depth")
     widget._clustering_method_combo.setCurrentText("Soma Location")
@@ -2001,6 +2052,7 @@ def test_ignore_depth_reaches_the_clustering_request() -> None:
     """The checkbox must actually change the request, not just the UI."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._parquet_path = "neurons.parquet"
@@ -2028,6 +2080,7 @@ def test_eps_units_switch_between_microns_and_hemisphere_fraction() -> None:
     """
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
     widget._coordinate_space_combo.setCurrentText("CCFv3 Coordinates")
     widget._clustering_method_combo.setCurrentText("Soma Location")
@@ -2044,6 +2097,7 @@ def test_eps_remembers_each_spaces_value_across_switches() -> None:
     """Switching coordinate space must not destroy the other space's setting."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     _enable_flatmap_coords(widget, styles=("both_shaped",))
     widget._coordinate_space_combo.setCurrentText("CCFv3 Coordinates")
     widget._clustering_method_combo.setCurrentText("Soma Location")
@@ -2062,6 +2116,7 @@ def test_ccf_voxel_correlation_unaffected_by_flatmap_availability() -> None:
     """CCFv3 space still runs atlas voxel correlation even when coords exist."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     _enable_flatmap_coords(widget)
@@ -2085,6 +2140,7 @@ def test_flatmap_voxel_dispatch_constructs_parquet_worker(monkeypatch) -> None:
     """Flat map voxel correlation launches FlatmapParquetCorrelationWorker."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._parquet_path = "neurons.parquet"
@@ -2144,6 +2200,7 @@ def test_flatmap_soma_dispatch_constructs_soma_worker(monkeypatch) -> None:
     """Flat map soma clustering launches FlatmapSomaClusterWorker."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._parquet_path = "neurons.parquet"
@@ -2202,6 +2259,7 @@ def test_flatmap_selected_rows_scope_passes_file_ids_to_worker(monkeypatch) -> N
     """Flatmap clustering should honor the same Selected Rows scope."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._parquet_path = "neurons.parquet"
@@ -2241,6 +2299,7 @@ def test_flatmap_soma_selected_rows_scope_passes_file_ids_to_worker(
 ) -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._parquet_path = "neurons.parquet"
@@ -2276,6 +2335,7 @@ def test_update_button_states_enables_export_controls_after_clustering():
     """Export controls should enable only when a clustering result exists and the UI is idle."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._last_cluster_result = object()
@@ -2293,6 +2353,7 @@ def test_update_button_states_enables_bulk_heatmap_button_with_cluster_options()
     """Bulk heatmap action should enable only when concrete cluster entries exist."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._last_cluster_result = object()
@@ -2308,6 +2369,7 @@ def test_update_button_states_disables_export_controls_without_result():
     """Export controls should stay disabled until clustering has completed."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._db = object()
     widget._atlas = object()
     widget._last_cluster_result = None
@@ -2330,6 +2392,7 @@ def test_on_correlation_finished_leaves_clustermap_unrendered(
     """Clustering completion should not auto-render the dendrogram preview."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget.__new__(AnalysisTabWidget)
+    widget._clustering_name_input = _DummyLineEdit("Completed run")
     widget._n_clusters_spin = _DummySpinBox()
     widget._n_clusters_spin.setValue(2)
     widget._progress_bar = _DummyProgressBar()
@@ -2413,6 +2476,7 @@ def test_on_correlation_finished_auto_colors_rendered_layers_and_emits_updates()
     """Clustering completion should auto-color rendered neurons and update the table."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget.__new__(AnalysisTabWidget)
+    widget._clustering_name_input = _DummyLineEdit("Completed run")
     lines_layer = MagicMock()
     lines_layer.name = "Neuron Lines"
     lines_layer.metadata = {
@@ -2460,6 +2524,7 @@ def test_completed_selected_run_saves_sparse_assignment_and_lineage() -> None:
     widget._cluster_assignment_store = store
     widget._pending_cluster_context = {
         "method_name": "Voxel Correlation",
+        "run_name": "Voxel Correlation 1",
         "input_scope": "selected",
         "input_file_ids": ["n1", "n2"],
         "coordinate_space": "CCFv3 Coordinates",
@@ -2501,6 +2566,7 @@ def test_restored_assignment_drives_heatmap_groups_without_runtime_matrices(
 
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     widget._corrected_pearson_cb.setChecked(not corrected)
     policy = {} if corrected is None else ccf_pearson_policy_metadata(corrected)
     store = ClusterAssignmentStore()
@@ -2534,6 +2600,7 @@ def test_restored_assignment_drives_heatmap_groups_without_runtime_matrices(
 def test_deleting_last_assignment_clears_live_analysis_result() -> None:
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget(_DummyViewer())
+    widget._clustering_name_input.setText("Test clustering")
     store = ClusterAssignmentStore()
     assignment = store.add(
         name="Soma Location 1",
@@ -3177,6 +3244,7 @@ def test_on_correlation_finished_emits_debug_logs(caplog):
     module = _import_analysis_tab_module()
     AnalysisTabWidget = module.AnalysisTabWidget
     widget = AnalysisTabWidget.__new__(AnalysisTabWidget)
+    widget._clustering_name_input = _DummyLineEdit("Completed run")
     widget._last_cluster_result = None
     widget._cluster_color_map = {"n1": [0.1, 0.2, 0.3, 1.0]}
     widget._actual_n_clusters = 2

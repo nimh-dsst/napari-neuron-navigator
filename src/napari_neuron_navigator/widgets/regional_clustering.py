@@ -33,6 +33,12 @@ from ..analysis.regional_clustering import (
     save_regional_cluster_result,
     save_regional_neuron_group,
 )
+from ..neuron_provenance import ProvenanceError
+from ..provenance_workflow import (
+    capture_project_worker,
+    fail_project_worker,
+    project_result,
+)
 from .collapsible_section import CollapsibleSection
 from .region_filter_editor import RegionFilterEditorWidget
 
@@ -58,6 +64,9 @@ class RegionalClusteringWidget(QWidget):
         self._generation = 0
         self._thread = self._worker = None
         self._running_settings = None
+        self._assignment_store = None
+        self._name_reservation = None
+        self._running_name = ""
         self._running = False
         self._closing = False
         self.result = None
@@ -70,6 +79,11 @@ class RegionalClusteringWidget(QWidget):
         content = self.section.content_layout()
         self.controls = QWidget()
         form = QFormLayout(self.controls)
+        self.clustering_name = QLineEdit()
+        self.clustering_name.setPlaceholderText("Enter a name before running")
+        self.clustering_name.setAccessibleName("Clustering name")
+        self.clustering_name.textChanged.connect(lambda: self._set_busy(self._running))
+        form.addRow("Clustering name:", self.clustering_name)
         self.scope = QComboBox()
         self.scope.addItem("Current table", "table")
         self.scope.addItem("Selected rows", "selected")
@@ -159,8 +173,6 @@ class RegionalClusteringWidget(QWidget):
         self.overlay = QComboBox()
         for label, value in (
             ("None", ""),
-            ("Label", "label"),
-            ("Group", "group"),
             ("Tags", "tags"),
         ):
             self.overlay.addItem(label, value)
@@ -191,9 +203,9 @@ class RegionalClusteringWidget(QWidget):
         content.addWidget(note)
         save_row = QHBoxLayout()
         self.group_name = QLineEdit()
-        self.group_name.setPlaceholderText("Neuron group name")
+        self.group_name.setPlaceholderText("Neuron list name (also added as a tag)")
         save_row.addWidget(self.group_name)
-        self.save_group = QPushButton("Save Neuron Group...")
+        self.save_group = QPushButton("Save & Tag Neuron List...")
         self.save_group.clicked.connect(self._save_group)
         save_row.addWidget(self.save_group)
         self.save_result = QPushButton("Save Clustering Result...")
@@ -204,6 +216,14 @@ class RegionalClusteringWidget(QWidget):
             combo.currentIndexChanged.connect(self.notify_cohort_changed)
         self._set_busy(False)
         self.notify_cohort_changed()
+
+    def set_assignment_store(self, store):
+        self._assignment_store = store
+
+    def _release_run_name(self):
+        if self._assignment_store is not None:
+            self._assignment_store.release_run_name(self._name_reservation)
+        self._name_reservation = None
 
     def set_context(self, source_path, atlas):
         source = None if source_path is None else str(source_path)
@@ -284,6 +304,7 @@ class RegionalClusteringWidget(QWidget):
         self.controls.setEnabled(not busy)
         self.run_button.setEnabled(
             not busy and self._source_path is not None and self._atlas is not None
+            and bool(self.clustering_name.text().strip())
         )
         self.cancel_button.setEnabled(busy)
         self.progress.setVisible(busy)
@@ -299,6 +320,15 @@ class RegionalClusteringWidget(QWidget):
     def run(self):
         if self._thread is not None or self._source_path is None or self._atlas is None:
             return
+        try:
+            run_name = self.clustering_name.text().strip()
+            if self._assignment_store is not None:
+                run_name = self._assignment_store.validate_run_name(run_name)
+            if not run_name:
+                raise ValueError("Enter a clustering name before running clustering.")
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
         from ..workers import RegionalClusteringWorker
 
         try:
@@ -310,6 +340,8 @@ class RegionalClusteringWidget(QWidget):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
+        self._running_name = run_name
+        self._name_reservation = self._assignment_store.reserve_run_name(run_name) if self._assignment_store is not None else None
         self._generation += 1
         self.result = self.assignment_id = None
         self.cluster_combo.clear()
@@ -320,6 +352,12 @@ class RegionalClusteringWidget(QWidget):
         worker = RegionalClusteringWorker(
             self._generation, self._source_path, self._atlas, settings
         )
+        try:
+            capture_project_worker(self, worker, name=run_name)
+        except ProvenanceError as exc:
+            self._release_run_name()
+            self.status.setText(str(exc))
+            return
         thread = QThread()
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -342,6 +380,8 @@ class RegionalClusteringWidget(QWidget):
         thread.start()
 
     def cancel(self):
+        fail_project_worker(self, "Regional clustering cancelled")
+        self._release_run_name()
         if self._worker is not None:
             # Invalidate even a completion already queued on the GUI thread.
             self._generation += 1
@@ -373,13 +413,16 @@ class RegionalClusteringWidget(QWidget):
             self.progress.setValue(current)
             self.status.setText(message)
 
+    @project_result
     def _finished(self, generation, result):
         if self._closing or generation != self._generation:
             return
         self._running = False
         self.result = result
         self.assignment_id = None
+        result.metadata["run_name"] = self._running_name
         self.result_ready.emit(result)
+        self._release_run_name()
         blocked = self.cluster_combo.blockSignals(True)
         self.cluster_combo.clear()
         self.cluster_combo.addItem("Choose a cluster...", None)
@@ -393,11 +436,14 @@ class RegionalClusteringWidget(QWidget):
             f"Clustered {len(result.file_ids):,} neurons into {len(set(result.labels))} clusters; "
             f"excluded {len(result.features.zero_feature_file_ids):,} zero-feature neurons."
         )
+        self.clustering_name.setText("")
         self._set_busy(False)
         self.draw()
 
     def _error(self, generation, message):
+        fail_project_worker(self, message)
         if not self._closing and generation == self._generation:
+            self._release_run_name()
             self._running = False
             self.status.setText(message)
 
@@ -563,13 +609,13 @@ class RegionalClusteringWidget(QWidget):
         label = self.cluster_combo.currentData()
         name = self.group_name.text().strip()
         if self.result is None or label is None or not name:
-            self.status.setText("Choose a cluster and enter a neuron group name.")
+            self.status.setText("Choose a cluster and enter a neuron list name.")
             return
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Save Neuron Group",
-            "regional_neuron_group.json",
-            "Neuron group (*.json)",
+            "Save Neuron List",
+            "regional_neuron_list.json",
+            "Neuron list (*.json)",
         )
         if path:
             try:
@@ -578,10 +624,10 @@ class RegionalClusteringWidget(QWidget):
                     self.result.file_ids_for_cluster(label), name
                 )
                 self.status.setText(
-                    f"Saved group {name} to {path}; Group metadata applied in Data."
+                    f"Saved neuron list {name} to {path}; tag applied in Data."
                 )
             except (OSError, ValueError) as exc:
-                self.status.setText(f"Could not save neuron group: {exc}")
+                self.status.setText(f"Could not save neuron list: {exc}")
 
     def shutdown(self):
         self._closing = True

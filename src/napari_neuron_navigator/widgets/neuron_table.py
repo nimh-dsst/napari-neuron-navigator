@@ -3,7 +3,7 @@
 Provides an interactive table for viewing and controlling neurons:
 - Toggle neuron visibility on/off
 - Track whether a neuron is currently added to the scene
-- Switch between focused column views
+- Choose visible columns independently of queries
 - View neuron name and cluster assignments
 - Apply tags to selected rows
 - Edit neuron colors via color picker
@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -39,14 +39,26 @@ from qtpy.QtWidgets import (
 
 from ..cluster_assignments import ClusterAssignmentStore
 from ..neuron_palette import MAX_DISTINCT_COLORS, neuron_palette
-from ..neuron_sets import AnnotationRule, NeuronSetStore
+from ..neuron_query import (
+    NeuronQuery,
+    NeuronQueryController,
+    QueryCondition,
+    QueryContext,
+    QueryEvaluator,
+    QueryGroup,
+)
+from ..neuron_sets import NeuronSetStore
+from ..neuron_state import (
+    NeuronEntry,
+    NeuronMetadataUpdate,
+    decode_data_state,
+    encode_data_state,
+)
 from ..neuron_table_ops import (
     GRAY_RGBA,
     ClusterFilterSelection,
     NeuronTableSummary,
     added_flags,
-    annotation_matches,
-    cluster_filter_matches,
     cluster_ids_available,
     cluster_sort_value,
     has_unclustered_entries,
@@ -56,7 +68,9 @@ from ..neuron_table_ops import (
     tag_combination_colors,
     visibility_for_selected_cluster,
 )
+from ..provenance_workflow import project_change
 from .collapsible_section import CollapsibleSection
+from .neuron_query import MultiSelect, NeuronQueryWidget
 from .neuron_sets import NeuronSetsWidget
 from .tag_selector import TagSelector
 
@@ -70,62 +84,31 @@ COL_VISIBLE = 0
 COL_ADDED = 1
 COL_HEATMAP = 2
 COL_NEURON_ID = 3
-COL_LABEL = 4
-COL_GROUP = 5
-COL_TAGS = 6
-COL_NOTES = 7
-COL_CLUSTER = 8
-COL_COLOR = 9
+COL_TAGS = 4
+COL_NOTES = 5
+COL_CLUSTER = 6
+COL_COLOR = 7
 _BASE_HEADERS = [
     "Vis",
     "Added",
     "Heatmap",
     "Neuron Name",
-    "Label",
-    "Group",
     "Tags",
     "Notes",
 ]
 _EDITABLE_METADATA_COLUMNS = {
-    COL_LABEL: "label",
-    COL_GROUP: "group",
     COL_TAGS: "tags",
     COL_NOTES: "notes",
 }
 
-_DEFAULT_TABLE_VIEW = "default"
-_TABLE_VIEW_DEFINITIONS = {
-    "default": (
-        "Default",
-        frozenset({COL_NEURON_ID}),
-        True,
-    ),
-    "notes": (
-        "Notes",
-        frozenset({COL_NEURON_ID, COL_NOTES}),
-        True,
-    ),
-    "visibility": (
-        "Visibility",
-        frozenset({COL_VISIBLE, COL_ADDED, COL_HEATMAP, COL_NEURON_ID}),
-        False,
-    ),
-    "label": (
-        "Label",
-        frozenset({COL_NEURON_ID, COL_LABEL, COL_GROUP, COL_TAGS}),
-        True,
-    ),
-    "sets": (
-        "Sets",
-        frozenset({COL_NEURON_ID, COL_LABEL, COL_TAGS}),
-        True,
-    ),
-    "full": (
-        "Full",
-        frozenset(range(COL_CLUSTER)),
-        True,
-    ),
-}
+_BASE_COLUMN_KEYS = (
+    "visible",
+    "added",
+    "heatmap",
+    "neuron_name",
+    "tags",
+    "notes",
+)
 
 # Keep a useful empty-state viewport, then grow with the result set until the
 # table is tall enough for routine multi-neuron work.  Larger result sets keep
@@ -160,100 +143,6 @@ class _NumericSortItem(QTableWidgetItem):
         return super().__lt__(other)
 
 
-class _LabelSortItem(QTableWidgetItem):
-    """Sort embedded label numbers using the current, editable display text."""
-
-    def __lt__(self, other: QTableWidgetItem) -> bool:
-        return label_sort_key(self.text()) < label_sort_key(other.text())
-
-
-@dataclass
-class NeuronEntry:
-    """Per-neuron state tracked by the neuron selection table."""
-
-    file_id: object
-    color: list[float] = field(default_factory=lambda: list(GRAY_RGBA))
-    cluster_id: int | None = None
-    visible: bool = True
-    added_to_scene: bool = False
-    heatmap_layer_names: tuple[str, ...] = ()
-    label: str = ""
-    group: str = ""
-    tags: tuple[str, ...] = ()
-    notes: str = ""
-
-    def to_state(self) -> dict[str, object]:
-        """Return a JSON-safe representation of this row."""
-        return {
-            "file_id": self.file_id,
-            "color": list(self.color),
-            "cluster_id": self.cluster_id,
-            "visible": self.visible,
-            "added_to_scene": self.added_to_scene,
-            "heatmap_layer_names": list(self.heatmap_layer_names),
-            "label": self.label,
-            "group": self.group,
-            "tags": list(self.tags),
-            "notes": self.notes,
-        }
-
-    @classmethod
-    def from_state(cls, state: Mapping[str, object]) -> NeuronEntry:
-        """Create an entry from a previously exported table-state row."""
-        file_id = state.get("file_id")
-        tags = state.get("tags", ())
-        if isinstance(tags, str):
-            normalized_tags = tuple(
-                part.strip() for part in tags.split(",") if part.strip()
-            )
-        else:
-            try:
-                normalized_tags = tuple(
-                    str(part).strip() for part in tags if str(part).strip()
-                )
-            except TypeError:
-                normalized_tags = ()
-        cluster_value = state.get("cluster_id", state.get("cluster_assignment"))
-        cluster_id: int | None
-        if cluster_value in (None, ""):
-            cluster_id = None
-        else:
-            try:
-                cluster_id = int(cluster_value)
-            except (TypeError, ValueError):
-                cluster_id = None
-        color = state.get("color", GRAY_RGBA)
-        if isinstance(color, (str, bytes)):
-            color_values = list(GRAY_RGBA)
-        else:
-            try:
-                color_values = [float(value) for value in color]  # type: ignore[union-attr]
-            except TypeError:
-                color_values = list(GRAY_RGBA)
-        while len(color_values) < 4:
-            color_values.append(1.0)
-        heatmap_names = state.get("heatmap_layer_names", ())
-        if isinstance(heatmap_names, str):
-            normalized_heatmaps = (heatmap_names,) if heatmap_names else ()
-        else:
-            try:
-                normalized_heatmaps = tuple(str(name) for name in heatmap_names)
-            except TypeError:
-                normalized_heatmaps = ()
-        return cls(
-            file_id="" if file_id is None else file_id,
-            color=color_values[:4],
-            cluster_id=cluster_id,
-            visible=bool(state.get("visible", True)),
-            added_to_scene=bool(state.get("added_to_scene", False)),
-            heatmap_layer_names=normalized_heatmaps,
-            label=str(state.get("label", state.get("neuron_label", "")) or ""),
-            group=str(state.get("group", state.get("neuron_group", "")) or ""),
-            tags=normalized_tags,
-            notes=str(state.get("notes", state.get("neuron_notes", "")) or ""),
-        )
-
-
 @dataclass(frozen=True)
 class AppendSummary:
     """Outcome of appending unique neuron identities to the table."""
@@ -270,17 +159,6 @@ class AppendSummary:
     def already_present_count(self) -> int:
         """Return the number of requested neurons already in the table."""
         return len(self.already_present_file_ids)
-
-
-@dataclass(frozen=True)
-class NeuronMetadataUpdate:
-    """Optional metadata fields applied to one existing neuron row."""
-
-    label: str | None = None
-    group: str | None = None
-    tags: tuple[str, ...] = ()
-    replace_tag_prefix: str | None = None
-    remove_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -316,6 +194,8 @@ class NeuronTableWidget(QWidget):
     visibility_changed = Signal(dict)
     selection_changed = Signal(list)
     state_changed = Signal()
+    query_changed = Signal()
+    columns_changed = Signal()
     set_heatmap_requested = Signal(object)
     set_members_shown = Signal(list)
 
@@ -336,9 +216,12 @@ class NeuronTableWidget(QWidget):
             else ClusterAssignmentStore()
         )
         self._cluster_column_by_id: dict[str, int] = {}
-        self._current_table_view = _DEFAULT_TABLE_VIEW
-        self._filter_cluster_selection = ClusterFilterSelection()
-        self._filter_heatmap_file_ids = None
+        self.query_controller = NeuronQueryController()
+        self._query_revision = 0
+        self._visible_column_keys = {"neuron_name", "tags", "color"}
+        self._known_column_keys = set()
+        self._query_heatmaps = {}
+        self._query_metadata = {}
         self._deleted_tags_undo = {}
         self.neuron_sets = NeuronSetStore()
         self._setup_ui()
@@ -349,94 +232,46 @@ class NeuronTableWidget(QWidget):
         self._annotation_filter_timer.timeout.connect(self._refresh_annotation_filters)
         self.state_changed.connect(lambda: self._annotation_filter_timer.start(0))
         self.selection_changed.connect(self._update_tag_action_controls)
-        self._table.horizontalHeader().sortIndicatorChanged.connect(
-            lambda *_args: self._annotation_filter_timer.start(0)
-        )
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        view_row = QHBoxLayout()
-        view_row.addWidget(QLabel("Table view:"))
-        self._table_view_combo = QComboBox()
-        for view_key, (
-            label,
-            _columns,
-            _show_clusters,
-        ) in _TABLE_VIEW_DEFINITIONS.items():
-            self._table_view_combo.addItem(label, view_key)
-        self._table_view_combo.currentIndexChanged.connect(self._on_table_view_changed)
-        view_row.addWidget(self._table_view_combo, 1)
-        layout.addLayout(view_row)
-
-        filter_row = QHBoxLayout()
-        self.label_filter_combo = QComboBox()
-        self.tag_filter_combo = TagSelector()
-        for title, combo in (
-            ("Label", self.label_filter_combo),
-            ("Tag", self.tag_filter_combo),
-        ):
-            filter_row.addWidget(QLabel(f"{title}:"))
-            if title == "Label":
-                combo.addItem("All labels", None)
-                combo.addItem("No label", "")
-                combo.currentIndexChanged.connect(self._apply_annotation_filters)
-                combo.setToolTip(
-                    "Match an exact Label, combined with the other row filters."
-                )
-            else:
-                combo.selection_changed.connect(self._apply_annotation_filters)
-            filter_row.addWidget(combo, 1)
-        clear = QPushButton("Clear Label/Tag Filters")
-        clear.clicked.connect(self.clear_annotation_filters)
-        filter_row.addWidget(clear)
-        layout.addLayout(filter_row)
-        tag_match_row = QHBoxLayout()
-        tag_match_row.addWidget(QLabel("Tag matching:"))
-        self.tag_match_combo = QComboBox()
-        for title, value in (
-            ("All checked tags", "all"),
-            ("Any checked tag", "any"),
-            ("Exactly these tags", "exact"),
-        ):
-            self.tag_match_combo.addItem(title, value)
-        self.tag_match_combo.currentIndexChanged.connect(self._apply_annotation_filters)
-        tag_match_row.addWidget(self.tag_match_combo, 1)
-        tag_match_row.addWidget(QLabel("Tag count:"))
-        self.tag_count_combo = QComboBox()
-        for title, value in (
-            ("Any number", "any"),
-            ("Exactly one tag", "single"),
-            ("Two or more tags", "multiple"),
-        ):
-            self.tag_count_combo.addItem(title, value)
-        self.tag_count_combo.currentIndexChanged.connect(self._apply_annotation_filters)
-        tag_match_row.addWidget(self.tag_count_combo, 1)
-        layout.addLayout(tag_match_row)
-        exclude_row = QHBoxLayout()
-        exclude_row.addWidget(QLabel("Exclude tags:"))
-        self.excluded_tags_combo = TagSelector(
-            all_text="No excluded tags", include_untagged=False
+        self.query_editor = NeuronQueryWidget(self)
+        self.query_editor.query_changed.connect(self.set_query)
+        layout.addWidget(self.query_editor)
+        column_row = QHBoxLayout()
+        self._filter_summary_label = QLabel("Showing 0 of 0 neurons")
+        self._filter_summary_label.setWordWrap(True)
+        column_row.addWidget(self._filter_summary_label, 1)
+        self.columns_combo = MultiSelect("Columns")
+        self.columns_combo.selection_changed.connect(self._columns_changed)
+        column_row.addWidget(self.columns_combo)
+        layout.addLayout(column_row)
+        self._no_columns_label = QLabel(
+            "No columns selected. Choose columns to display."
         )
-        self.excluded_tags_combo.selection_changed.connect(self._apply_annotation_filters)
-        exclude_row.addWidget(self.excluded_tags_combo, 1)
-        exclude_row.addWidget(QLabel("Set:"))
-        self.set_filter_combo = QComboBox()
-        self.set_filter_combo.addItem("All neurons", None)
-        self.set_filter_combo.currentIndexChanged.connect(self._apply_annotation_filters)
-        exclude_row.addWidget(self.set_filter_combo, 1)
-        layout.addLayout(exclude_row)
+        self._no_columns_label.setVisible(False)
+        layout.addWidget(self._no_columns_label)
+        self._sets_section = CollapsibleSection("Sets", expanded=False)
         self._sets_panel = NeuronSetsWidget(self)
         self._sets_panel.changed.connect(self._on_sets_changed)
         self._sets_panel.heatmap_requested.connect(self.set_heatmap_requested.emit)
-        self._sets_panel.setVisible(False)
-        layout.addWidget(self._sets_panel)
-        self._filter_summary_label = QLabel("Showing 0 of 0 neurons")
-        layout.addWidget(self._filter_summary_label)
+        self._sets_section.content_layout().addWidget(self._sets_panel)
+        layout.addWidget(self._sets_section)
 
         self.tag_tools = CollapsibleSection("Tag Tools", expanded=False)
         tools_layout = self.tag_tools.content_layout()
+        tag_choices = QHBoxLayout()
+        tag_choices.addWidget(QLabel("Tags to edit:"))
+        self.tag_action_selector = TagSelector(
+            all_text="Choose tags", include_untagged=False
+        )
+        self.tag_action_selector.selection_changed.connect(
+            self._update_tag_action_controls
+        )
+        tag_choices.addWidget(self.tag_action_selector, 1)
+        tools_layout.addLayout(tag_choices)
         scope_row = QHBoxLayout()
         scope_row.addWidget(QLabel("Tag action scope:"))
         self.tag_action_scope = QComboBox()
@@ -547,14 +382,14 @@ class NeuronTableWidget(QWidget):
         self._table.setSelectionMode(QAbstractItemView.ExtendedSelection)
 
         self._configure_header_resize_modes()
-        self._apply_table_view()
+        self._apply_column_visibility()
 
         self._table.verticalHeader().setVisible(False)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._table.itemChanged.connect(self._on_item_changed)
         self._table.setSortingEnabled(True)
 
-        layout.addWidget(self._table)
+        layout.insertWidget(layout.indexOf(self._no_columns_label) + 1, self._table)
         self._refresh_preferred_height(visible_row_count=0)
         self._refresh_cluster_tag_columns()
         self._update_tag_action_controls()
@@ -659,7 +494,7 @@ class NeuronTableWidget(QWidget):
             return
         set_column_count(len(headers))
         set_headers(headers)
-        self._apply_table_view()
+        self._apply_column_visibility()
 
     def _configure_header_resize_modes(self) -> None:
         """Apply resize policies after dynamic column changes."""
@@ -671,185 +506,189 @@ class NeuronTableWidget(QWidget):
         header.setSectionResizeMode(COL_ADDED, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(COL_HEATMAP, QHeaderView.Stretch)
         header.setSectionResizeMode(COL_NEURON_ID, QHeaderView.Stretch)
-        header.setSectionResizeMode(COL_LABEL, QHeaderView.Stretch)
-        header.setSectionResizeMode(COL_GROUP, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(COL_TAGS, QHeaderView.Stretch)
         header.setSectionResizeMode(COL_NOTES, QHeaderView.Stretch)
         for column in range(COL_CLUSTER, self._color_column()):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(self._color_column(), QHeaderView.ResizeToContents)
 
-    def _on_table_view_changed(self, _index: int) -> None:
-        """Apply the focused table view selected by the user."""
-        view_key = self._table_view_combo.currentData()
-        if view_key not in _TABLE_VIEW_DEFINITIONS:
+    def _column_choices(self):
+        choices = list(zip(_BASE_COLUMN_KEYS, _BASE_HEADERS))
+        choices.extend(
+            ("cluster:" + assignment.assignment_id, assignment.name)
+            for assignment in self._assignment_sets()
+        )
+        if not self._assignment_sets():
+            choices.append(("cluster:legacy", "Cluster"))
+        choices.append(("color", "Color"))
+        return choices
+
+    def _apply_column_visibility(self):
+        choices = self._column_choices()
+        available = {key for key, _ in choices}
+        known = self.__dict__.get("_known_column_keys", set())
+        visible = self.__dict__.setdefault(
+            "_visible_column_keys", {"neuron_name", "tags", "color"}
+        )
+        visible.update(key for key in available - known if key.startswith("cluster:"))
+        visible.intersection_update(available)
+        self._known_column_keys = available
+        for column, (key, _name) in enumerate(choices):
+            self._table.setColumnHidden(column, key not in visible)
+        if "columns_combo" in self.__dict__:
+            self.columns_combo.set_options(choices, retain_missing=False)
+            self.columns_combo.set_selection(sorted(visible))
+            self._no_columns_label.setVisible(not visible)
+
+    def _columns_changed(self, keys):
+        self._visible_column_keys = set(keys)
+        self._apply_column_visibility()
+        self.columns_changed.emit()
+
+    def show_metadata_columns(self):
+        """Reveal editable metadata without resetting other column choices."""
+        self._visible_column_keys.add("tags")
+        self._apply_column_visibility()
+        self.columns_changed.emit()
+
+    def query_context(self):
+        workflow = self.__dict__.get("_workflow")
+        source_id = workflow.store.data["active_source"] if workflow and workflow.store else None
+        return QueryContext(
+            self._entries,
+            self.__dict__.get("_assignment_store"),
+            self.neuron_sets,
+            self._query_metadata,
+            source_id,
+        )
+
+    def set_query_metadata(self, metadata):
+        self._query_metadata = {
+            str(key): dict(value) for key, value in metadata.items()
+        }
+        self._query_revision += 1
+        self._render_query()
+
+    def set_members(self, set_id):
+        return tuple(sorted(QueryEvaluator(self.query_context()).set_members(set_id)))
+
+    def query(self):
+        return self.query_controller.query
+
+    def flush_query_edits(self):
+        if self.query_editor.timer.isActive():
+            self.query_editor.timer.stop()
+            self.set_query(self.query_editor.query())
+
+    @project_change("data.query", lambda self, query: {"query": query.to_state()})
+    def set_query(self, query):
+        self.query_controller.query = query
+        self._refresh_query_catalog()
+        if self.query_editor.query() != query:
+            self.query_editor.set_query(query)
+        self._render_query()
+        self.query_changed.emit()
+
+    def set_heatmap_options(self, options):
+        self._query_heatmaps = {
+            str(identity): (name, tuple(map(str, ids)))
+            for identity, name, ids in options
+        }
+        self._refresh_query_catalog()
+
+    def _refresh_query_catalog(self):
+        if "query_editor" not in self.__dict__:
             return
-        self._current_table_view = str(view_key)
-        self._apply_table_view()
-
-    def show_metadata_columns(self) -> None:
-        """Reveal Labels, Groups and Tags, retaining an existing Full view."""
-        if self._current_table_view not in {"label", "full"}:
-            self._table_view_combo.setCurrentIndex(
-                self._table_view_combo.findData("label")
-            )
-
-    def _refresh_annotation_filters(self) -> None:
-        """Refresh from the whole cohort, retaining active zero-match choices."""
-        labels = Counter(entry.label for entry in self._entries.values() if entry.label)
-        tags = Counter(
+        counts = Counter(
             tag for entry in self._entries.values() for tag in set(entry.tags)
         )
-        for combo, counts, all_text, empty_text, empty_count in (
-            (
-                self.label_filter_combo,
-                labels,
-                "All labels",
-                "No label",
-                sum(not entry.label for entry in self._entries.values()),
-            ),
-        ):
-            previous = combo.currentData()
-            if previous:
-                counts.setdefault(previous, 0)
-            blocked = combo.blockSignals(True)
-            try:
-                combo.clear()
-                combo.addItem(all_text, None)
-                combo.addItem(f"{empty_text} ({empty_count:,})", "")
-                for value in sorted(counts, key=label_sort_key):
-                    combo.addItem(f"{value} ({counts[value]:,})", value)
-                combo.setCurrentIndex(max(0, combo.findData(previous)))
-            finally:
-                combo.blockSignals(blocked)
-        self.tag_filter_combo.set_tag_options(
-            tags, sum(not entry.tags for entry in self._entries.values())
+        assignments = self._assignment_sets()
+        self.query_editor.refresh(
+            {
+                "tags": [
+                    (tag, f"{tag} ({counts[tag]:,})")
+                    for tag in sorted(counts, key=label_sort_key)
+                ],
+                "assignments": [(a.assignment_id, a.name) for a in assignments],
+                "clusters": {
+                    a.assignment_id: [
+                        (str(v), f"Cluster {v}")
+                        for v in sorted(set(a.assignments.values()))
+                    ]
+                    + [("unclustered", "Unclustered")]
+                    for a in assignments
+                },
+                "sets": [(item.set_id, item.name) for item in self.neuron_sets.sets()],
+                "heatmaps": [
+                    (identity, value[0])
+                    for identity, value in self._query_heatmaps.items()
+                ],
+                "heatmap_ids": {
+                    identity: value[1]
+                    for identity, value in self._query_heatmaps.items()
+                },
+            }
         )
-        self.excluded_tags_combo.set_tag_options(tags, 0)
+
+    def _refresh_annotation_filters(self):
+        """Refresh catalogs once per annotation/cohort change, then evaluate."""
+        self._query_revision = self.__dict__.get("_query_revision", 0) + 1
+        counts = Counter(
+            tag for entry in self._entries.values() for tag in set(entry.tags)
+        )
+        self.tag_action_selector.set_tag_options(counts, 0)
+        self._refresh_query_catalog()
         self._refresh_set_controls()
         self._refresh_cluster_tag_columns()
-        self._apply_annotation_filters()
+        self._render_query()
 
-    def annotation_rule(self) -> AnnotationRule:
-        """Capture annotations only; row filters never redefine a live set."""
-        return AnnotationRule(
-            label_filter=self.label_filter_combo.currentData(),
-            tag_filter=self.tag_filter_combo.tag_filter(),
-            tag_match=self.tag_match_combo.currentData(),
-            tag_count=self.tag_count_combo.currentData(),
-            excluded_tags=self.excluded_tags_combo.selected_tags(),
-        )
+    def annotation_rule(self):
+        """Return the complete query for saved live sets."""
+        return self.query()
 
-    def set_annotation_rule(self, rule: AnnotationRule) -> None:
-        self.clear_annotation_filters()
-        self._refresh_annotation_filters()
-        self.label_filter_combo.setCurrentIndex(
-            self.label_filter_combo.findData(rule.label_filter)
-        )
-        if self.label_filter_combo.currentIndex() < 0:
-            self.label_filter_combo.addItem(rule.label_filter, rule.label_filter)
-            self.label_filter_combo.setCurrentIndex(self.label_filter_combo.count() - 1)
-        self.tag_filter_combo.set_selection(rule.tag_filter)
-        self.excluded_tags_combo.set_selection(rule.excluded_tags)
-        self.tag_match_combo.setCurrentIndex(self.tag_match_combo.findData(rule.tag_match))
-        self.tag_count_combo.setCurrentIndex(self.tag_count_combo.findData(rule.tag_count))
-        self._apply_annotation_filters()
+    def set_annotation_rule(self, rule):
+        self.set_query(rule)
 
-    def _refresh_set_controls(self) -> None:
-        if "_sets_panel" not in self.__dict__:
-            return
-        self._sets_panel.refresh()
-        previous = self.set_filter_combo.currentData()
-        blocked = self.set_filter_combo.blockSignals(True)
-        try:
-            self.set_filter_combo.clear()
-            self.set_filter_combo.addItem("All neurons", None)
-            for item in self.neuron_sets.sets():
-                count = len(item.rule.members(self._entries))
-                self.set_filter_combo.addItem(f"{item.name} ({count:,})", item.set_id)
-            self.set_filter_combo.setCurrentIndex(
-                max(0, self.set_filter_combo.findData(previous))
-            )
-        finally:
-            self.set_filter_combo.blockSignals(blocked)
+    def _refresh_set_controls(self):
+        if "_sets_panel" in self.__dict__:
+            self._sets_panel.refresh()
 
-    def _on_sets_changed(self) -> None:
+    def _on_sets_changed(self):
+        self._query_revision = self.__dict__.get("_query_revision", 0) + 1
+        self._refresh_query_catalog()
         self._refresh_set_controls()
-        self._apply_annotation_filters()
+        self._render_query()
         self.state_changed.emit()
 
-    def show_set_members(self, set_id) -> None:
-        """Select the live set for existing Selected rows analysis actions."""
-        self.clear_annotation_filters()
-        self._filter_cluster_selection = ClusterFilterSelection()
-        self._filter_heatmap_file_ids = None
-        self.set_filter_combo.setCurrentIndex(self.set_filter_combo.findData(set_id))
-        self._apply_annotation_filters()
+    def show_set_members(self, set_id):
+        self.set_query(
+            NeuronQuery(QueryGroup("all", (QueryCondition("set", "in", (set_id,)),)))
+        )
         self.select_file_ids(self.displayed_file_ids())
         self.set_members_shown.emit(self.displayed_file_ids())
 
     def displayed_file_ids(self):
-        return [file_id for row, file_id in self._iter_rows_with_file_ids()
-                if not self._table.isRowHidden(row)]
+        return [
+            file_id
+            for row, file_id in self._iter_rows_with_file_ids()
+            if not self._table.isRowHidden(row)
+        ]
 
     def load_neuron_sets(self, state, *, merge=False):
-        if "neuron_sets" not in self.__dict__:
-            return
         self.neuron_sets.load_state(state, merge=merge)
-        self._refresh_set_controls()
-        self._apply_annotation_filters()
-        self.state_changed.emit()
+        self._on_sets_changed()
 
-    def _apply_annotation_filters(self, *_args) -> None:
-        self.apply_filters(
-            self._filter_cluster_selection, self._filter_heatmap_file_ids
-        )
+    def _apply_annotation_filters(self, *_args):
+        self._render_query()
 
-    def clear_annotation_filters(self) -> None:
-        """Clear the Label/Tag choices while retaining other row filters."""
-        for name in ("label_filter_combo", "tag_match_combo", "tag_count_combo"):
-            combo = self.__dict__.get(name)
-            if combo is not None:
-                blocked = combo.blockSignals(True)
-                combo.setCurrentIndex(0)
-                combo.blockSignals(blocked)
-        tag_combo = self.__dict__.get("tag_filter_combo")
-        if tag_combo is not None:
-            tag_combo.set_selection(None, emit=False)
-        excluded = self.__dict__.get("excluded_tags_combo")
-        if excluded is not None:
-            excluded.set_selection(None, emit=False)
-        if "label_filter_combo" in self.__dict__:
-            self._apply_annotation_filters()
+    def clear_annotation_filters(self):
+        self.clear_query()
 
-    def _apply_table_view(self) -> None:
-        """Show only the columns included in the current focused view."""
-        set_column_hidden = getattr(self._table, "setColumnHidden", None)
-        if not callable(set_column_hidden):
-            return
+    def clear_query(self):
+        if "query_editor" in self.__dict__:
+            self.set_query(NeuronQuery())
 
-        view_key = self.__dict__.get(
-            "_current_table_view",
-            _DEFAULT_TABLE_VIEW,
-        )
-        panel = self.__dict__.get("_sets_panel")
-        if panel is not None:
-            panel.setVisible(view_key == "sets")
-        definition = _TABLE_VIEW_DEFINITIONS.get(
-            view_key,
-            _TABLE_VIEW_DEFINITIONS[_DEFAULT_TABLE_VIEW],
-        )
-        _label, base_columns, show_clusters = definition
-        color_column = self._color_column()
-        for column in range(self._table.columnCount()):
-            is_cluster_column = COL_CLUSTER <= column < color_column
-            visible = (
-                column in base_columns
-                or column == color_column
-                or (show_clusters and is_cluster_column)
-            )
-            set_column_hidden(column, not visible)
-
+    @project_change("cohort.replace")
     def populate(self, file_ids: list[object]) -> None:
         """Fill the table with neurons from a query result.
 
@@ -859,7 +698,9 @@ class NeuronTableWidget(QWidget):
             Per-neuron ``file_id`` values to show as neuron names.
         """
         self._reset_tag_actions()
-        self.clear_annotation_filters()
+        if "query_controller" in self.__dict__:
+            self.query_controller.query = NeuronQuery()
+            self.query_editor.set_query(NeuronQuery())
         colors = neuron_palette(len(file_ids))
         entries = []
         for row, file_id in enumerate(file_ids):
@@ -895,8 +736,6 @@ class NeuronTableWidget(QWidget):
         id_item.setData(Qt.UserRole, entry.file_id)
         self._table.setItem(row, COL_NEURON_ID, id_item)
 
-        self._set_text_cell(row, COL_LABEL, entry.label, editable=True)
-        self._set_text_cell(row, COL_GROUP, entry.group, editable=True)
         self._set_text_cell(
             row, COL_TAGS, self._tags_display(entry.tags), editable=True
         )
@@ -977,7 +816,7 @@ class NeuronTableWidget(QWidget):
     ) -> None:
         """Set a text cell, using numeric-aware comparison for labels."""
         item = self._table.item(row, column)
-        item_type = _LabelSortItem if column == COL_LABEL else QTableWidgetItem
+        item_type = QTableWidgetItem
         if item is None or not isinstance(item, item_type):
             item = item_type() if item is None else item_type(item)
             flags = item.flags()
@@ -1054,7 +893,9 @@ class NeuronTableWidget(QWidget):
         self.state_changed.emit()
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
-        """Update entry metadata after an editable text cell changes."""
+        """Start an annotation transaction only for an actual metadata edit."""
+        # Qt emits this signal for read-only Added/Heatmap cells and sort roles
+        # too. Keep the transaction decorator on the validated mutation below.
         column = item.column()
         field_name = _EDITABLE_METADATA_COLUMNS.get(column)
         if field_name is None:
@@ -1068,15 +909,35 @@ class NeuronTableWidget(QWidget):
             return
 
         text = item.text().strip()
-        if field_name == "tags":
-            entry.tags = self._normalise_tags(text)
-            display = self._tags_display(entry.tags)
+        value = self._normalise_tags(text) if field_name == "tags" else text
+        if value == getattr(entry, field_name):
+            return
+        self._commit_metadata_edit(item, file_id, field_name, value)
+
+    @project_change(
+        "annotations.edit",
+        lambda self, item, file_id, field_name, value: {
+            "file_id": str(file_id),
+            "field": field_name,
+        },
+    )
+    def _commit_metadata_edit(
+        self,
+        item: QTableWidgetItem,
+        file_id: object,
+        field_name: str,
+        value: tuple[str, ...] | str,
+    ) -> None:
+        """Persist one edited value, keeping formatting/sort-role signals internal."""
+        setattr(self._entries[file_id], field_name, value)
+        display = self._tags_display(value) if field_name == "tags" else value
+        signals_blocked = self._table.blockSignals(True)
+        try:
             if item.text() != display:
                 item.setText(display)
             item.setData(Qt.UserRole, display.casefold())
-        else:
-            setattr(entry, field_name, text)
-            item.setData(Qt.UserRole, text.casefold())
+        finally:
+            self._table.blockSignals(signals_blocked)
         self.state_changed.emit()
 
     def _file_id_from_row(self, row: int) -> object | None:
@@ -1189,7 +1050,13 @@ class NeuronTableWidget(QWidget):
 
     def get_selected_file_ids(self) -> list[object]:
         """Return the file_ids of the currently selected rows."""
-        rows = sorted({idx.row() for idx in self._table.selectedIndexes()})
+        selection_getter = getattr(self._table, "selectionModel", None)
+        selection_model = selection_getter() if callable(selection_getter) else None
+        rows_getter = getattr(selection_model, "selectedRows", None)
+        indexes = (
+            rows_getter() if callable(rows_getter) else self._table.selectedIndexes()
+        )
+        rows = sorted({idx.row() for idx in indexes})
         selected: list[object] = []
         for row in rows:
             # A Qt ``Select All`` can leave indexes selected after a cluster
@@ -1226,20 +1093,26 @@ class NeuronTableWidget(QWidget):
         """Return the file_ids currently shown in the table row order."""
         return [file_id for _row, file_id in self._iter_rows_with_file_ids()]
 
-    def export_state(self) -> dict[str, object]:
-        """Return all table rows and per-neuron UI state as JSON-safe data."""
+    def export_state(self):
+        """Encode the entire Data cohort independently of source storage."""
         cluster_map = self.get_cluster_map()
         for file_id, entry in self._entries.items():
             entry.cluster_id = cluster_map.get(file_id)
-        state = {
-            "version": 2 if "_assignment_store" in self.__dict__ else 1,
-            "entries": [entry.to_state() for entry in self._entries_in_table_order()],
-            "selected_file_ids": self.get_selected_file_ids(),
-        }
-        if "_assignment_store" in self.__dict__:
-            state["cluster_assignments"] = self.assignment_state()
-        if "neuron_sets" in self.__dict__:
-            state["neuron_sets"] = self.neuron_sets.to_state()
+        state = encode_data_state(
+            self._entries_in_table_order(),
+            self.assignment_state(),
+            self.neuron_sets.to_state(),
+            self.query(),
+            sorted(self._visible_column_keys),
+            selected=self.get_selected_file_ids(),
+            known_columns=sorted(self._known_column_keys),
+            metadata=self._query_metadata,
+        )
+        workflow = self.__dict__.get("_workflow")
+        if workflow and workflow.store:
+            state["provenance"] = {"version": 1, "project_id": workflow.store.project_id,
+                                   "source_id": workflow.store.data["active_source"],
+                                   "head": workflow.store.head, "annotation_ref": workflow.annotation_ref}
         return state
 
     def assignment_state(self) -> dict[str, object]:
@@ -1249,34 +1122,24 @@ class NeuronTableWidget(QWidget):
             return ClusterAssignmentStore().to_state()
         return store.to_state()
 
-    def import_state(self, state: Mapping[str, object]) -> None:
-        """Replace table contents from a previously exported state payload."""
+    def import_state(self, state):
+        entries, query, columns = decode_data_state(state)
+        incoming_sets = NeuronSetStore()
+        incoming_sets.load_state(state.get("neuron_sets", {}))
         self._reset_tag_actions()
-        raw_entries = state.get("entries", [])
-        if isinstance(raw_entries, Mapping):
-            iterable = raw_entries.values()
-        else:
-            try:
-                iterable = list(raw_entries)  # type: ignore[arg-type]
-            except TypeError:
-                iterable = []
-        entries = [
-            NeuronEntry.from_state(entry)
-            for entry in iterable
-            if isinstance(entry, Mapping)
-        ]
+        self.neuron_sets = incoming_sets
+        self._query_metadata = dict(state.get("neuron_metadata", {}))
         self._load_assignment_state(state, entries)
+        if columns is not None:
+            self._visible_column_keys = set(columns.get("visible", ()))
+            self._known_column_keys = set(
+                columns.get("known", columns.get("visible", ()))
+            )
+        self.query_controller.query = query
+        self.query_editor.set_query(query)
         self._replace_entries(entries)
-        self.load_neuron_sets(state.get("neuron_sets", {}))
-        selected = state.get("selected_file_ids", [])
-        if isinstance(selected, (str, bytes)):
-            selected_file_ids = [selected]
-        else:
-            try:
-                selected_file_ids = list(selected)  # type: ignore[arg-type]
-            except TypeError:
-                selected_file_ids = []
-        self.select_file_ids(selected_file_ids)
+        self._refresh_annotation_filters()
+        self.select_file_ids(state.get("selected_file_ids", ()))
 
     def _load_assignment_state(
         self,
@@ -1304,8 +1167,10 @@ class NeuronTableWidget(QWidget):
         state: Mapping[str, object],
         *,
         preserve_membership: bool = True,
+        restore_query: bool = False,
     ) -> None:
         """Apply saved per-neuron fields to matching current table rows."""
+        self._query_revision = self.__dict__.get("_query_revision", 0) + 1
         raw_entries = state.get("entries", [])
         if isinstance(raw_entries, Mapping):
             iterable = raw_entries.values()
@@ -1345,8 +1210,6 @@ class NeuronTableWidget(QWidget):
                     else saved.cluster_id
                 )
                 entry.visible = saved.visible
-                entry.label = saved.label
-                entry.group = saved.group
                 entry.tags = saved.tags
                 entry.notes = saved.notes
                 if not preserve_membership:
@@ -1366,8 +1229,6 @@ class NeuronTableWidget(QWidget):
                     )
                 if not self._assignment_sets():
                     self._set_cluster_cell(row, entry.cluster_id)
-                self._set_text_cell(row, COL_LABEL, entry.label, editable=True)
-                self._set_text_cell(row, COL_GROUP, entry.group, editable=True)
                 self._set_text_cell(
                     row,
                     COL_TAGS,
@@ -1385,6 +1246,16 @@ class NeuronTableWidget(QWidget):
         self.colors_changed.emit(self.get_full_color_map())
         if self._assignment_sets():
             self.refresh_cluster_assignments(preserve_selection=True)
+        if restore_query:
+            _rows, query, columns = decode_data_state(state)
+            self._query_metadata = dict(state.get("neuron_metadata", {}))
+            if columns is not None:
+                self._visible_column_keys = set(columns.get("visible", ()))
+                self._known_column_keys = set(
+                    columns.get("known", columns.get("visible", ()))
+                )
+                self._apply_column_visibility()
+            self.set_query(query)
         self.state_changed.emit()
 
     def summary(self) -> NeuronTableSummary:
@@ -1413,6 +1284,7 @@ class NeuronTableWidget(QWidget):
         self._refresh_preferred_height(visible_row_count=0)
         self.state_changed.emit()
 
+    @project_change("cohort.retain")
     def retain_file_ids(
         self,
         file_ids: list[object] | tuple[object, ...],
@@ -1426,6 +1298,7 @@ class NeuronTableWidget(QWidget):
         ]
         self._replace_entries(survivors)
 
+    @project_change("cohort.append")
     def append_file_ids(
         self,
         file_ids: Iterable[object],
@@ -1461,11 +1334,12 @@ class NeuronTableWidget(QWidget):
             already_present_file_ids=already_present,
         )
 
+    @project_change("annotations.update")
     def apply_metadata_updates(
         self,
         updates: Mapping[object, NeuronMetadataUpdate],
     ) -> MetadataUpdateSummary:
-        """Apply label/group/tag changes to existing rows as one transaction."""
+        """Apply group/tag changes to existing rows as one transaction."""
         if not updates:
             return MetadataUpdateSummary()
         row_map = self._file_id_to_row_map()
@@ -1488,10 +1362,6 @@ class NeuronTableWidget(QWidget):
                     missing.append(requested_id)
                     continue
 
-                if update.label is not None:
-                    entry.label = str(update.label).strip()
-                if update.group is not None:
-                    entry.group = str(update.group).strip()
                 retained_tags = list(entry.tags)
                 if update.replace_tag_prefix is not None:
                     retained_tags = [
@@ -1512,8 +1382,6 @@ class NeuronTableWidget(QWidget):
 
                 row = row_map.get(file_id)
                 if row is not None:
-                    self._set_text_cell(row, COL_LABEL, entry.label, editable=True)
-                    self._set_text_cell(row, COL_GROUP, entry.group, editable=True)
                     self._set_text_cell(
                         row,
                         COL_TAGS,
@@ -1526,12 +1394,14 @@ class NeuronTableWidget(QWidget):
             self._table.blockSignals(signals_blocked)
 
         if updated:
+            self._query_revision = self.__dict__.get("_query_revision", 0) + 1
             self.state_changed.emit()
         return MetadataUpdateSummary(
             updated_file_ids=tuple(updated),
             missing_file_ids=tuple(missing),
         )
 
+    @project_change("cohort.remove")
     def remove_file_ids(
         self,
         file_ids: list[object] | tuple[object, ...],
@@ -1551,6 +1421,7 @@ class NeuronTableWidget(QWidget):
         row_map = self._file_id_to_row_map()
 
         sorting_enabled = self._table.isSortingEnabled()
+        signals_blocked = self._table.blockSignals(True)
         self._table.setSortingEnabled(False)
         try:
             for file_id, added in flags.items():
@@ -1564,6 +1435,7 @@ class NeuronTableWidget(QWidget):
                     self._set_added_cell(row, added)
         finally:
             self._table.setSortingEnabled(sorting_enabled)
+            self._table.blockSignals(signals_blocked)
         self.state_changed.emit()
 
     @staticmethod
@@ -1604,6 +1476,7 @@ class NeuronTableWidget(QWidget):
         row_map = self._file_id_to_row_map()
 
         sorting_enabled = self._table.isSortingEnabled()
+        signals_blocked = self._table.blockSignals(True)
         self._table.setSortingEnabled(False)
         try:
             for file_id in self._entries:
@@ -1618,6 +1491,7 @@ class NeuronTableWidget(QWidget):
                     self._set_heatmap_cell(row, layer_names)
         finally:
             self._table.setSortingEnabled(sorting_enabled)
+            self._table.blockSignals(signals_blocked)
         self.state_changed.emit()
 
     def available_cluster_ids(self) -> list[int]:
@@ -1635,65 +1509,61 @@ class NeuronTableWidget(QWidget):
         """Hide rows outside the selected cluster groups."""
         self.apply_filters(selection)
 
-    def apply_filters(
-        self,
-        selection: ClusterFilterSelection | int | None,
-        heatmap_file_ids: set[object] | list[object] | tuple[object, ...] | None = None,
-    ) -> None:
-        """Intersect cluster, manual heatmap, Label, and Tag row filters."""
-        self._filter_cluster_selection = selection
-        self._filter_heatmap_file_ids = (
-            None if heatmap_file_ids is None else tuple(heatmap_file_ids)
-        )
-        before = self.get_selected_file_ids()
-        label_combo = self.__dict__.get("label_filter_combo")
-        tag_combo = self.__dict__.get("tag_filter_combo")
-        label_filter = None if label_combo is None else label_combo.currentData()
-        tag_filter = None if tag_combo is None else tag_combo.tag_filter()
-        match_combo = self.__dict__.get("tag_match_combo")
-        count_combo = self.__dict__.get("tag_count_combo")
-        tag_match = "all" if match_combo is None else match_combo.currentData()
-        tag_count = "any" if count_combo is None else count_combo.currentData()
-        excluded_combo = self.__dict__.get("excluded_tags_combo")
-        excluded_tags = () if excluded_combo is None else excluded_combo.selected_tags()
-        set_combo = self.__dict__.get("set_filter_combo")
-        store = self.__dict__.get("neuron_sets")
-        active_set = store.get(set_combo.currentData()) if store and set_combo else None
-        set_members = (
-            set(active_set.rule.members(self._entries)) if active_set else None
-        )
-        cluster_map = self.get_cluster_map()
-        cluster_matches = cluster_filter_matches(cluster_map, selection)
-        if heatmap_file_ids is None:
-            heatmap_matches = {file_id: True for file_id in self._entries}
-        else:
-            heatmap_matches = added_flags(self._entries.keys(), heatmap_file_ids)
+    def apply_filters(self, selection, heatmap_file_ids=None):
+        """Translate explicit programmatic filters into visible query rules."""
+        from ..neuron_table_ops import _coerce_cluster_selection
 
-        visible_row_count = 0
-        for row, file_id in self._iter_rows_with_file_ids():
-            entry = self._entries[file_id]
-            visible = (
-                cluster_matches.get(file_id, True)
-                and heatmap_matches.get(file_id, False)
-                and (set_members is None or str(file_id) in set_members)
-                and annotation_matches(
-                    entry.label,
-                    entry.tags,
-                    label_filter=label_filter,
-                    tag_filter=tag_filter,
-                    tag_match=tag_match,
-                    tag_count=tag_count,
-                    excluded_tags=excluded_tags,
+        selected = _coerce_cluster_selection(selection)
+        condition = None
+        if not selected.is_all:
+            assignment = self._assignment_store.active
+            if assignment is not None:
+                values = tuple(
+                    map(
+                        str,
+                        set(assignment.assignments.values())
+                        if selected.all_clusters
+                        else selected.cluster_ids,
+                    )
                 )
+                if selected.include_unclustered:
+                    values += ("unclustered",)
+                condition = QueryCondition(
+                    "cluster",
+                    "in",
+                    values,
+                    assignment.assignment_id,
+                    assignment.name,
+                    "cluster_filter",
+                )
+        query = self.query().with_condition("cluster_filter", condition)
+        condition = (
+            None
+            if heatmap_file_ids is None
+            else QueryCondition(
+                "files",
+                "in",
+                tuple(map(str, heatmap_file_ids)),
+                description="Manual heatmap",
+                key="heatmap_filter",
             )
-            self._table.setRowHidden(row, not visible)
-            visible_row_count += int(visible)
-        self._refresh_preferred_height(visible_row_count=visible_row_count)
-        summary = self.__dict__.get("_filter_summary_label")
-        if summary is not None:
-            summary.setText(
-                f"Showing {visible_row_count:,} of {len(self._entries):,} neurons"
-            )
+        )
+        self.set_query(query.with_condition("heatmap_filter", condition))
+
+    def _render_query(self):
+        before = self.get_selected_file_ids()
+        matched = self.query_controller.evaluate(
+            self.query_context(), revision=self.__dict__.get("_query_revision", 0)
+        )
+        for row, file_id in self._iter_rows_with_file_ids():
+            self._table.setRowHidden(row, str(file_id) not in matched)
+        self._refresh_preferred_height(visible_row_count=len(matched))
+        self._filter_summary_label.setText(
+            "Query invalid: " + self.query_controller.error
+            if self.query_controller.error
+            else f"Showing {len(matched):,} of {len(self._entries):,} neurons"
+            + (" — No neurons match" if not matched and self._entries else "")
+        )
         after = self.get_selected_file_ids()
         if before != after:
             self.selection_changed.emit(after)
@@ -1781,6 +1651,15 @@ class NeuronTableWidget(QWidget):
             and f"Cluster {labels[file_id]}" in selected
         }
 
+    def _cluster_tag_origin(self):
+        name, labels = self._cluster_tag_source()
+        selected = set(self.cluster_tag_selector.selected_tags())
+        return {"origin": {"kind": "cluster_tags", "assignment_id": self.cluster_tag_column_combo.currentData(),
+                           "run_name": name, "cluster_ids": sorted({int(label) for label in labels.values() if label is not None and f"Cluster {label}" in selected}),
+                           "scope": self.tag_action_scope.currentData(), "file_ids": list(map(str, self._tag_action_file_ids())),
+                           "template": "{name}: Cluster {cluster}"}}
+
+    @project_change("annotations.cluster_tags", lambda self: self._cluster_tag_origin())
     def _tag_cluster_members(self) -> None:
         """Append a column-specific membership tag to each matching row in scope."""
         updates = self._cluster_tag_updates(self._tag_action_file_ids())
@@ -1816,7 +1695,7 @@ class NeuronTableWidget(QWidget):
             and bool(self.get_selected_file_ids())
         )
         ids = self._tag_action_file_ids()
-        tags = set(self.tag_filter_combo.selected_tags())
+        tags = set(self.tag_action_selector.selected_tags())
         affected = [
             file_id for file_id in ids if tags.intersection(self._entries[file_id].tags)
         ]
@@ -1846,6 +1725,8 @@ class NeuronTableWidget(QWidget):
 
     def _reset_tag_actions(self):
         self._deleted_tags_undo = {}
+        if "tag_action_selector" in self.__dict__:
+            self.tag_action_selector.set_selection(None, emit=False)
         if "cluster_tag_selector" in self.__dict__:
             self.cluster_tag_selector.set_selection(None, emit=False)
         if "tag_entry_input" in self.__dict__:
@@ -1874,8 +1755,9 @@ class NeuronTableWidget(QWidget):
         )
         self._add_tags_status.setVisible(True)
 
+    @project_change("annotations.delete_tags")
     def _delete_checked_tags(self):
-        selected = set(self.tag_filter_combo.selected_tags())
+        selected = set(self.tag_action_selector.selected_tags())
         removed = {
             file_id: tuple(
                 tag for tag in self._entries[file_id].tags if tag in selected
@@ -1902,6 +1784,7 @@ class NeuronTableWidget(QWidget):
         )
         self._refresh_annotation_filters()
 
+    @project_change("annotations.undo")
     def _undo_tag_deletion(self):
         restored = {
             file_id: NeuronMetadataUpdate(tags=tags)
@@ -2053,7 +1936,9 @@ class NeuronTableWidget(QWidget):
         store = self.__dict__.get("_assignment_store")
         if store is not None and store.active is not None:
             if store.active.runtime_result is not result:
-                store.add_result(result, method_name="Cluster Assignment")
+                raise ValueError(
+                    "Publish a named clustering assignment before updating the table."
+                )
             self.refresh_cluster_assignments()
             return
 

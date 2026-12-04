@@ -2248,12 +2248,14 @@ class FlatmapParquetCorrelationWorker(QObject):
         prepared_region_filter: PreparedClusterRegionFilter | None = None,
         voxel_node_filter: VoxelNodeFilter | None = None,
         prepared_voxel_filter: PreparedVoxelNodeFilter | None = None,
+        x_bins: int | None = None,
     ):
         super().__init__()
         self._parquet_path = parquet_path
         self._atlas = atlas
         self._style = style
         self._y_bins = int(y_bins)
+        self._x_bins = x_bins
         self._depth_bin_um = float(depth_bin_um)
         self._include_depth_minus_one = bool(include_depth_minus_one)
         self._linkage_method = linkage_method
@@ -2289,6 +2291,7 @@ class FlatmapParquetCorrelationWorker(QObject):
                     self._parquet_path,
                     style=self._style,
                     y_bins=self._y_bins,
+                    **({"x_bins": self._x_bins} if self._x_bins is not None else {}),
                     depth_bin_um=self._depth_bin_um,
                     include_depth_minus_one=self._include_depth_minus_one,
                     method=self._linkage_method,
@@ -2395,6 +2398,8 @@ class FlatmapSomaClusterWorker(QObject):
         include_depth: bool = True,
         region_filter: ClusterRegionFilter | None = None,
         prepared_region_filter: PreparedClusterRegionFilter | None = None,
+        random_seed: int = 42,
+        kmeans_n_init: int = 10,
     ):
         super().__init__()
         self._parquet_path = parquet_path
@@ -2412,6 +2417,8 @@ class FlatmapSomaClusterWorker(QObject):
         self._include_depth = bool(include_depth)
         self._region_filter = region_filter
         self._prepared_region_filter = prepared_region_filter
+        self._random_seed = int(random_seed)
+        self._kmeans_n_init = int(kmeans_n_init)
 
     def run(self) -> None:
         """Execute the flatmap-space soma clustering pipeline."""
@@ -2487,6 +2494,7 @@ class FlatmapSomaClusterWorker(QObject):
                     filtered_coords,
                     filtered_ids,
                     n_clusters=self._n_clusters,
+                    random_state=self._random_seed, n_init=self._kmeans_n_init,
                 )
                 clustering_linkage = None
                 dendrogram_linkage = "average"
@@ -2593,6 +2601,8 @@ class SomaClusterWorker(QObject):
         file_ids: list[str] | None = None,
         voxel_id_map: np.ndarray | None = None,
         prepared_region_filter: PreparedClusterRegionFilter | None = None,
+        random_seed: int = 42,
+        kmeans_n_init: int = 10,
     ):
         super().__init__()
         self._parquet_path = parquet_path
@@ -2610,6 +2620,8 @@ class SomaClusterWorker(QObject):
         )
         self._voxel_id_map = voxel_id_map
         self._prepared_region_filter = prepared_region_filter
+        self._random_seed = int(random_seed)
+        self._kmeans_n_init = int(kmeans_n_init)
 
     def run(self) -> None:
         """Execute the soma clustering pipeline."""
@@ -2739,6 +2751,7 @@ class SomaClusterWorker(QObject):
                     filtered_coords,
                     filtered_ids,
                     n_clusters=self._n_clusters,
+                    random_state=self._random_seed, n_init=self._kmeans_n_init,
                 )
                 clustering_linkage = None
                 dendrogram_linkage = "average"

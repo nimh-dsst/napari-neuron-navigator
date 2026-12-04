@@ -17,6 +17,7 @@ from napari_neuron_navigator.analysis.regional_clustering import (
     RegionalClusterResult,
     build_regional_features,
 )
+from napari_neuron_navigator.cluster_assignments import ClusterAssignmentStore
 from tests.test_region_profile_stage1 import _write_source
 from tests.test_region_profile_stage1 import (
     profile_atlas as profile_atlas,  # noqa: PLC0414
@@ -41,6 +42,8 @@ def regional_widget(qt_app, report_context):
         "/private/tmp/regional-fixture.parquet",
         SimpleNamespace(structures=structures, atlas_name="fixture"),
     )
+    widget.clustering_name.setText("Regional test")
+    widget._running_name = "Regional test"
     settings = RegionalClusteringSettings(ids, n_clusters=2)
     features = build_regional_features(
         connection, structures=structures, settings=settings
@@ -76,6 +79,19 @@ def _wait(app, predicate, timeout=25):
             return
         time.sleep(0.01)
     raise AssertionError("Timed out waiting for a regional clustering worker")
+
+
+def test_stale_error_keeps_the_current_run_name_reserved(regional_widget):
+    _module, widget, _result, _cohorts, _annotations = regional_widget
+    store = ClusterAssignmentStore()
+    widget.set_assignment_store(store)
+    widget._generation = 2
+    widget._name_reservation = store.reserve_run_name("Current regional run")
+    widget._error(1, "Previous run failed")
+    with pytest.raises(ValueError, match="already exists"):
+        store.reserve_run_name("Current regional run")
+    widget._error(2, "Current run failed")
+    assert store.validate_run_name("Current regional run") == "Current regional run"
 
 
 def test_controls_preserve_separate_measurements_and_default_laterality(
@@ -125,7 +141,7 @@ def test_annotation_overlay_is_post_hoc_and_does_not_change_clustering(regional_
     matrix = result.matrix.copy()
     labels = result.labels.copy()
     annotations.update({result.file_ids[0]: "IT-like", result.file_ids[1]: "PT-like"})
-    widget.overlay.setCurrentIndex(widget.overlay.findData("label"))
+    widget.overlay.setCurrentIndex(widget.overlay.findData("tags"))
     assert not widget.overlay_counts.isHidden()
     assert widget.overlay_counts.rowCount() == 2
     assert widget.overlay_counts.columnCount() == 3
@@ -215,7 +231,7 @@ def test_cancel_discards_completion_already_queued_for_publication(regional_widg
 
 
 def test_napari_assignment_report_and_saved_group_handoff(
-    qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch
+    qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch, recipe_project
 ):
     from qtpy.QtWidgets import QScrollArea
 
@@ -229,6 +245,7 @@ def test_napari_assignment_report_and_saved_group_handoff(
     database = NeuronDatabase(source)
     viewer = viewer_model
     owner = NeuronViewerWidget(viewer)
+    recipe_project(owner, source)
     try:
         owner._db, owner._atlas = database, profile_atlas
         owner._neuron_table.populate(list(frame.file_id.unique()))
@@ -239,6 +256,7 @@ def test_napari_assignment_report_and_saved_group_handoff(
         owner._tabs.setCurrentIndex(1)
         owner.resize(1600, 1050)
         owner.show()
+        widget.clustering_name.setText("Regional integration")
         widget.run()
         _wait(qt_app, lambda: widget._thread is None)
         assert widget.result is not None, widget.status.text()
@@ -250,17 +268,24 @@ def test_napari_assignment_report_and_saved_group_handoff(
         ids = widget.result.file_ids
         owner._neuron_table.apply_metadata_updates(
             {
-                ids[0]: NeuronMetadataUpdate(label="IT-like", tags=("keep",)),
-                ids[1]: NeuronMetadataUpdate(label="PT-like", tags=("keep",)),
+                ids[0]: NeuronMetadataUpdate(tags=("IT-like", "keep")),
+                ids[1]: NeuronMetadataUpdate(tags=("PT-like", "keep")),
             }
         )
-        widget.overlay.setCurrentIndex(widget.overlay.findData("label"))
+        widget.overlay.setCurrentIndex(widget.overlay.findData("tags"))
         # Cluster inspection must expose its members even when a Data
         # annotation filter currently hides every neuron.
-        tag_filter = owner._neuron_table.tag_filter_combo
-        tag_filter.setCurrentIndex(tag_filter.findData(""))
+        from napari_neuron_navigator.neuron_query import (
+            NeuronQuery,
+            QueryCondition,
+            QueryGroup,
+        )
+
+        owner._neuron_table.set_query(
+            NeuronQuery(QueryGroup("all", (QueryCondition("tags", "empty"),)))
+        )
         widget.cluster_combo.setCurrentIndex(1)
-        assert tag_filter.currentData() is None
+        assert owner._neuron_table.query() == NeuronQuery()
         selected = widget.result.file_ids_for_cluster(1)
         assert tuple(owner._neuron_table.get_selected_file_ids()) == selected
         report = owner._region_report
@@ -277,14 +302,13 @@ def test_napari_assignment_report_and_saved_group_handoff(
         widget._save_group()
         assert path.exists()
         assert (
-            owner._neuron_table._entries[selected[0]].group
-            == "Regional morphology group"
+            "Regional morphology group"
+            in owner._neuron_table._entries[selected[0]].tags
         )
-        assert owner._neuron_table._entries[selected[0]].tags == ("keep",)
-        assert {e.label for e in owner._neuron_table._entries.values()} == {
-            "IT-like",
-            "PT-like",
-        }
+        assert "keep" in owner._neuron_table._entries[selected[0]].tags
+        assert {
+            tag for e in owner._neuron_table._entries.values() for tag in e.tags
+        } == {"IT-like", "PT-like", "keep", "Regional morphology group"}
         assert (
             widget.result.metadata["external_annotations_used_for_clustering"] is False
         )

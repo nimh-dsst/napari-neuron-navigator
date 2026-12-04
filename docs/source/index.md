@@ -135,39 +135,122 @@ count, termini, and soma-relative ipsilateral or contralateral conditions using
 nested AND, OR, and NOT groups. Queries can use the **Whole Parquet** or
 **Current Table** scope and always identify neurons by `file_id`.
 
-Use **Result action** to choose **Replace table with matches**, **Add tag to
-matches in current table**, or **Set Label for matches in current table**.
-For example, populate Data with a simple MOs5 soma query, then run a compound
-query for thalamic termini with **Annotation text** set to `TH termini`.
-Annotation actions search **Current Table**, keep the whole cohort, and update
-only matching rows. Tags are appended without duplication; the Label action
-replaces the matching rows' Label. Nonmatches and other metadata are retained.
+Use **Result action** to choose **Replace table with matches** or **Add tag to
+matches in current table**. For example, populate Data with a simple MOs5 soma
+query, then run a compound query for thalamic termini with **Annotation text**
+set to `TH termini`. Tagging searches Current Table and appends tags to matching
+rows without replacing the cohort or other annotations.
 
-In **Data**, the **Label** and checkable **Tag** dropdowns filter rows by exact
-annotations, including **No label** and **No tags**. Check one or several tags,
-then use **Tag matching** to require **All checked tags**, **Any checked tag**,
-or **Exactly these tags**. **Tag count** can restrict neurons to exactly one tag
-or two or more tags. These filters combine with Cluster and Manual Heatmap
-filters. Counts reflect the full table cohort; **Showing N of M neurons**
-reports the displayed subset. **Clear Label/Tag Filters** resets annotation
-choices. Hidden rows remain in the cohort; select displayed rows for a
-**Selected rows** analysis scope.
+## Data table queries and columns
 
-Expand **Tag Tools** to delete checked tag names, undo the most recent deletion,
-or color neurons. Choose **Displayed rows**, **Selected rows**, or **Entire
-table** as the action scope. **Color by Tag Combination** gives each complete
-tag set one color, with gray for untagged neurons and a legend for the last
-application. **Set Color...** applies one chosen color to the scope. Colors
-propagate through the existing neuron rendering controls. Save a project or
-enhanced Parquet to retain tag edits and colors.
-See [UC-026](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-026-tag-selected-data-rows-and-filter-by-labels-and-tags).
+The Data table has one structured query interface for **Tags**, **Tag count**,
+**Cluster**, **Set**, and **Manual heatmap membership**. Use **Add rule**, choose
+the field, condition, and values, and combine rules using **All rules (AND)** or
+**Any rule (OR)**. **Add group** supports parenthesized combinations. Tags offer
+any/all/exact matching, exclusions, and an explicit Is empty condition.
 
-**Data → Table view: Sets** saves named, live cohorts from the Label/Tag filters.
-Use all/any/exact tag matching and **Exclude tags** to define intersections,
-unions, or differences of query-generated tags. Counts and membership update
-when annotations or the Data cohort change. **Show Members** selects a set for
-existing Selected rows analyses; **Create Set Heatmap** uses its entire current
-membership. Rules persist in projects and enhanced Parquet files.
+Every Cluster rule names its clustering run. Changing the active **Cluster
+assignment** for colors or heatmaps preserves those query references. In a
+cluster Values dropdown, **All clusters** can be checked or unchecked without
+affecting an independent **Unclustered** choice. An empty positive membership
+condition matches zero neurons. **All neurons** removes that Cluster condition.
+
+Use **Search in** to choose **Neuron name / File ID** (the default), **Neuron ID**,
+**Tags**, or **Notes**. **Identifiers and annotations** searches these fields
+together. Neuron ID uses cached metadata when available. Subject is excluded
+from Data table text search because of incorrectly parsed subject metadata;
+[issue #180](https://github.com/nimh-dsst/napari-neuron-navigator/issues/180)
+tracks the parser fix and repair of affected Parquet files. Search excludes
+clustering names and cluster numbers; select those
+with Cluster rules. Hidden columns remain searchable.
+
+Search is case-insensitive and combines with the rule group using AND. With
+**Regex** off, every space-separated word must occur in the selected field.
+Turn **Regex** on to enter a regular expression: `^reviewed$` matches a complete
+tag, while `^(TH|CP)$` matches either tag. Patterns are matched against each tag
+separately. An invalid pattern shows **Query invalid: Invalid regular expression**
+and preserves the query for correction. Search text, field, and Regex setting
+are saved with projects and set recipe revisions. Earlier broad searches load under
+Identifiers and annotations, with clustering text excluded.
+
+Tags provide categorical annotations; the former Group annotation field has
+been removed from Data and search. Saved Group values are imported as ordinary
+tags, preserving existing tags. A saved search specifically targeting Group
+remains invalid until its search field is changed, for example to Tags.
+The **Add group** button continues to organize Boolean query rules.
+
+**Clear query** removes all conditions and search text, selects Neuron name /
+File ID, and turns Regex off. Missing run/set references remain visible as
+invalid queries until repaired. Filtering preserves the complete Data cohort
+and its annotations.
+
+Before loading neuron data, choose **Data → Project → New Project...** and an
+empty writable folder, or use **Open Project...**. The source Parquet stays
+external; the project stores its content identity and location. Query, tag/note,
+clustering and set-revision changes save automatically. **Save Project** creates
+a checkpoint and saves app-created layers and display settings. Saving errors
+block further edits until **Retry Saving** succeeds.
+
+Expand **Sets** and use **Create Set from Query** to save the original source,
+region/cohort queries, annotations, exact clustering inputs and final query as
+an immutable recipe revision. Later edits do not change that revision's members.
+Tags added from Search results retain the saved search computation and ranking
+when that search was run in this project. Imported results with unavailable
+history are identified as incomplete.
+**Update Set from Query** creates another revision; the revision dropdown retains
+earlier versions. **Recall Set** restores a verified saved context, and **Rebuild
+from Source** reruns recorded computations and checks their membership. Both
+preserve the working context on error or cancellation. **View Provenance** shows
+the recorded steps and counts. **Project History** also shows failed/cancelled
+requests, replay outcomes, and which steps were reused or recomputed. The Sets
+**Verification** column retains the last result. **Return to Working Table**
+restores the saved working context after historical browsing or edits, including
+after project reopening. Use **Locate Source...** to verify a moved original file.
+Legacy imports keep existing annotations and assignments while identifying
+missing earlier computational history; that history cannot be rebuilt by guessing.
+
+Rebuild reconstructs cohort changes, annotation inputs and query results through
+recorded transitions; intermediate Data snapshots are optional caches. All
+required inputs are checked before numerical work begins. Source identity,
+annotation inputs and assignment results remain required records. Data-state
+version 5 reads older states without inventing their missing provenance.
+
+App-created layers save automatically, including names, colors, visibility and
+display settings. Opening a project rebuilds native Data heatmaps from the
+verified Parquet and recorded atlas; other saved layers restore from their array
+data. The **Heatmap** column is refreshed from the restored layers. **Rebuild
+Layers** retries recovery after loading a missing atlas. Older projects retaining
+only native Greek-named heatmaps and their table members can recover those
+node-count volumes with default display settings; the layer status identifies
+that limited recovery. Other missing layer recipes are reported explicitly.
+
+Open **Columns** to check the fields to display, including each named clustering
+column. Tags replace the former Label annotation field. Column choices persist
+with saved state and remain independent of filtering, sorting, and selection.
+**Clustering name** is required before any Analysis or Regional
+Clustering run starts; the name follows the result into columns and exports.
+
+Expand **Tag Tools** to choose **Tags to edit**, delete exact checked names,
+undo deletion, and recolor neurons. **Displayed rows**, **Selected rows**, and
+**Entire table** explicitly control action scope. Editing-tag choices do not
+filter rows. **Color by Tag Combination** uses complete tag sets and gray for
+untagged neurons; **Set Color...** applies one chosen color to the scope.
+See [UC-026](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns).
+
+Expand **Data → Sets**, enter a name, and use **Create Set from Query** to save
+an immutable recipe revision, including named clustering, search, and other set
+conditions. **Load Query** restores its conditions for editing; **Update Set from
+Query** creates another revision while retaining the set's identity. **Show
+Members** queries/selects the chosen revision's members, and **Create Set
+Heatmap** uses that revision's whole membership. Existing version 1/2 live set
+definitions retain their legacy behavior until a reproducible revision is saved.
+Generated heatmaps retain their creation-time source IDs and require rebuilding
+when a different membership is used.
+
+Project-owned query/annotation state is serialized separately from the source
+database. A project folder is required before loading data; recipes and completed
+operations save there automatically. The source Parquet stays external by
+default, and **Save Project** writes a checkpoint and app-created display state.
 
 To compare two sets, create each heatmap, blur it in **Tools**, then threshold
 each blurred layer separately in **Histogram → Mask Creation**. In **Tools →
@@ -224,9 +307,10 @@ source region such as MOs. Zero-feature neurons are listed explicitly.
 
 The background job checks memory before allocating pairwise distances and can
 be cancelled during distance computation or linkage. Its ordered feature
-heatmap supports post hoc Data Label/Group/Tags overlays. **Inspect cluster**
-selects neurons in Data and populates Region Report. Named neuron groups can
-be saved as JSON and applied to Data's Group field; result NPZ files preserve
+heatmap supports post hoc Data Tags overlays. **Inspect cluster** selects
+neurons in Data and populates Region Report. **Save & Tag Neuron List...**
+exports the selected cluster's neurons as JSON and applies the list name as a
+tag to matching Data rows; result NPZ files preserve
 raw features, assignments, order, and provenance. Assignment definitions and
 cohort membership also persist through the existing project/assignment store.
 See [UC-025](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-025-cluster-mos-neurons-by-regional-neurite-profiles)

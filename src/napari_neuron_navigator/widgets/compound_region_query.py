@@ -598,7 +598,6 @@ class CompoundRegionQueryWidget(QWidget):
         for label, action in (
             ("Replace table with matches", "replace"),
             ("Add tag to matches in current table", "tag"),
-            ("Set Label for matches in current table", "label"),
         ):
             self.result_action_combo.addItem(label, action)
         result_layout.addWidget(self.result_action_combo, 0, 1)
@@ -714,7 +713,6 @@ class CompoundRegionQueryWidget(QWidget):
             {
                 "replace": "Replace Data with matching neurons from the chosen search scope.",
                 "tag": "Search Current Table and add this tag to matches. All rows, existing Labels, and existing Tags are retained.",
-                "label": "Search Current Table and set this Label on matches, replacing their existing Label. All rows and Tags are retained; nonmatches are unchanged.",
             }[action]
         )
         self.result_action_changed.emit()

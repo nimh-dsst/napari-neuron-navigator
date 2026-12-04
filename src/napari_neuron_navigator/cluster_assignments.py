@@ -8,14 +8,13 @@ correlation, distance, and linkage matrices.
 
 from __future__ import annotations
 
+import colorsys
+import re
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-import colorsys
 from dataclasses import dataclass, field
-import re
 from typing import Any
 from uuid import uuid4
-
 
 CLUSTER_ASSIGNMENT_STATE_VERSION = 2
 
@@ -183,6 +182,39 @@ class ClusterAssignmentStore:
         self._sets: OrderedDict[str, ClusterAssignmentSet] = OrderedDict()
         self._active_assignment_id: str | None = None
         self._next_created_order = 1
+        self._reserved_names: dict[str, str] = {}
+
+    def validate_run_name(self, name, *, reservation=None, assignment_id=None):
+        requested = name.strip() if isinstance(name, str) else ""
+        if not requested:
+            raise ValueError("Enter a clustering name before running clustering.")
+        existing = {
+            a.name.casefold() for a in self.sets() if a.assignment_id != assignment_id
+        }
+        existing.update(
+            value.casefold()
+            for token, value in self._reserved_names.items()
+            if token != reservation
+        )
+        if requested.casefold() in existing:
+            raise ValueError(
+                "A clustering with that name already exists or is running."
+            )
+        if (
+            reservation is not None
+            and self._reserved_names.get(reservation) != requested
+        ):
+            raise ValueError("The clustering name reservation is no longer valid.")
+        return requested
+
+    def reserve_run_name(self, name):
+        name = self.validate_run_name(name)
+        token = uuid4().hex
+        self._reserved_names[token] = name
+        return token
+
+    def release_run_name(self, token):
+        self._reserved_names.pop(token, None)
 
     @property
     def active_assignment_id(self) -> str | None:
@@ -265,6 +297,7 @@ class ClusterAssignmentStore:
         assignment_id: str | None = None,
         column_name: str | None = None,
         activate: bool = True,
+        name_reservation: str | None = None,
     ) -> ClusterAssignmentSet:
         """Create and optionally activate one assignment set."""
         normalized_assignments: dict[str, int] = {}
@@ -288,7 +321,7 @@ class ClusterAssignmentStore:
         stable_id = str(assignment_id or uuid4().hex)
         if stable_id in self._sets:
             raise ValueError(f"Duplicate cluster assignment ID: {stable_id}")
-        display_name = self._unique_name(str(name).strip() or "Cluster Assignment")
+        display_name = self.validate_run_name(name, reservation=name_reservation)
         assignment = ClusterAssignmentSet(
             assignment_id=stable_id,
             name=display_name,
@@ -317,6 +350,7 @@ class ClusterAssignmentStore:
         self._sets[stable_id] = assignment
         if activate:
             self._active_assignment_id = stable_id
+        self.release_run_name(name_reservation)
         return assignment
 
     def add_result(
@@ -324,6 +358,8 @@ class ClusterAssignmentStore:
         result: Any,
         *,
         method_name: str,
+        name: str,
+        name_reservation: str | None = None,
         input_file_ids: Iterable[object] | None = None,
         label_colors: Mapping[object, object] | None = None,
         run_metadata: Mapping[str, object] | None = None,
@@ -354,7 +390,8 @@ class ClusterAssignmentStore:
             }
         )
         return self.add(
-            name=self._unique_name(f"{method_display} {run_index}"),
+            name=name,
+            name_reservation=name_reservation,
             assignments=assignments,
             input_file_ids=cohort,
             unassigned_neuron_ids=unassigned,
@@ -378,19 +415,7 @@ class ClusterAssignmentStore:
     def rename(self, assignment_id: str, name: str) -> str:
         """Rename a set without changing its stable Parquet column."""
         assignment = self._sets[str(assignment_id)]
-        requested = str(name).strip()
-        if not requested:
-            raise ValueError("Cluster assignment name cannot be empty.")
-        other_names = {
-            item.name.casefold()
-            for key, item in self._sets.items()
-            if key != str(assignment_id)
-        }
-        candidate = requested
-        suffix = 2
-        while candidate.casefold() in other_names:
-            candidate = f"{requested} {suffix}"
-            suffix += 1
+        candidate = self.validate_run_name(name, assignment_id=str(assignment_id))
         assignment.name = candidate
         return candidate
 
@@ -431,6 +456,7 @@ class ClusterAssignmentStore:
     def load_state(self, state: Mapping[str, object]) -> None:
         """Replace store contents from version-2 state."""
         self._sets.clear()
+        self._reserved_names.clear()
         self._active_assignment_id = None
         self._next_created_order = 1
         raw_sets = state.get("sets", ())

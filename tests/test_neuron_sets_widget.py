@@ -28,7 +28,7 @@ def _cohort(widget):
 def test_set_view_live_membership_and_show_members_use_whole_cohort(real_table_widget):
     module, widget = real_table_widget
     _cohort(widget)
-    widget._table_view_combo.setCurrentIndex(widget._table_view_combo.findData("sets"))
+    widget._sets_section.set_expanded(True)
     assert not widget._sets_panel.isHidden()
     assert not widget._table.isColumnHidden(module.COL_TAGS)
     widget.set_annotation_rule(

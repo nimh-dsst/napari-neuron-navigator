@@ -56,6 +56,12 @@ from ..flatmap_heatmap import (
     FLATMAP_Y_BINS_TOOLTIP,
     MAX_FLATMAP_Y_BINS,
 )
+from ..neuron_provenance import ProvenanceError, json_value
+from ..provenance_workflow import (
+    capture_project_worker,
+    fail_project_worker,
+    project_result,
+)
 from ..region import get_dataset_region_structure_ids
 from .collapsible_section import CollapsibleSection
 from .node_type_selector import NodeTypeSelectorComboBox, node_type_options
@@ -965,6 +971,7 @@ class SearchTabWidget(QWidget):
         self._progress_bar.setValue(int(current))
 
     def _on_error(self, message: str) -> None:
+        fail_project_worker(self, message)
         self._pending_request = None
         self._pending_preflight = None
         self._status_label.setText(f"Error: {message}")
@@ -1094,6 +1101,13 @@ class SearchTabWidget(QWidget):
         except ValueError as error:
             self._status_label.setText(str(error))
             return
+        workflow = self.__dict__.get("_workflow")
+        if workflow is not None:
+            try:
+                self._recipe_operation_id = workflow.begin("search.run", {"name": "Voxel similarity search", "request": json_value(request), "metadata": {"scope": request.candidate_scope}})
+            except ProvenanceError as exc:
+                self._status_label.setText(str(exc))
+                return
         from ..workers import SearchPreflightWorker
 
         self._pending_request = request
@@ -1152,6 +1166,7 @@ class SearchTabWidget(QWidget):
             prompt.setDefaultButton(cancel_button)
             prompt.exec()
             if prompt.clickedButton() is not continue_button:
+                fail_project_worker(self, "Search cancelled")
                 self._pending_request = None
                 self._pending_preflight = None
                 self._update_button_states()
@@ -1172,6 +1187,11 @@ class SearchTabWidget(QWidget):
             prepared_region_filter=preflight.prepared_region_filter,
             prepared_voxel_filter=preflight.prepared_voxel_filter,
         )
+        try:
+            capture_project_worker(self, worker, name="Voxel similarity search")
+        except ProvenanceError as exc:
+            self._on_error(str(exc))
+            return
         self._status_label.setText("Searching for similar neurons...")
         self._start_thread(
             worker,
@@ -1179,6 +1199,7 @@ class SearchTabWidget(QWidget):
             self._on_search_thread_finished,
         )
 
+    @project_result
     def _on_search_finished(self, result) -> None:
         from ..analysis.search import SearchResultsDocument
 
@@ -1387,6 +1408,7 @@ class SearchTabWidget(QWidget):
             ),
             filter_tags=filter_tags,
             unavailable_file_ids=tuple(dict.fromkeys(unavailable)),
+            source_recipe=document.metadata.get("recipe"),
         )
         self.annotate_search_requested.emit(request)
 
