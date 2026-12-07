@@ -76,6 +76,8 @@ from ..isocortex_layers import (
     isocortex_layer_hierarchy_from_atlas,
 )
 from ..logging_utils import configure_debug_logging, startup_timing
+from ..mask_layers import MaskRegistry, source_records
+from ..mask_models import layer_identity, validate_native_mask
 from ..neuron_provenance import atlas_description, file_identity, json_value
 from ..neuron_table_ops import (
     ClusterFilterSelection,
@@ -1048,6 +1050,17 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _on_neuron_viewer_destroyed(self, *_args) -> None:
         """Release all plugin-owned flatmap viewers during widget teardown."""
+        editor = getattr(self, "_mask_editor", None)
+        if editor is not None:
+            editor.shutdown(wait=True)
+        worker = getattr(self, "_histogram_mask_worker", None)
+        if worker is not None:
+            worker.cancelled.set()
+            self._histogram_mask_thread.quit()
+            self._histogram_mask_thread.wait()
+        registry = getattr(self, "_mask_registry", None)
+        if registry is not None:
+            registry.close()
         workflow = self.__dict__.get("_workflow")
         if workflow and workflow.store:
             workflow.store.close()
@@ -2235,6 +2248,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         )
         self._use_layer_as_mask_btn.clicked.connect(self._use_active_layer_as_mask)
         mask_layout.addWidget(self._use_layer_as_mask_btn)
+        self._add_mask_editor_button(mask_layout)
 
         self._mask_layer_selector = MaskLayerSelectorWidget()
         self._mask_layer_selector.selection_changed.connect(
@@ -2388,6 +2402,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         layout = QVBoxLayout(self._tools_scroll_content)
         layout.setContentsMargins(0, 0, 0, 0)
+        self._add_mask_editor_button(layout)
 
         sources_group = QGroupBox("Heatmap Sources")
         sources_layout = QVBoxLayout(sources_group)
@@ -2518,6 +2533,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         layout = QVBoxLayout(parent)
         self._histogram_pg = pg
+        self._add_mask_editor_button(layout)
 
         self._histogram_sources_section = CollapsibleSection(
             "Histogram Sources",
@@ -2645,6 +2661,10 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._create_mask_btn = QPushButton("Create Mask Layer")
         self._create_mask_btn.clicked.connect(self._create_masks_from_heatmaps)
         mask_layout.addWidget(self._create_mask_btn)
+        self._histogram_mask_cancel = QPushButton("Cancel Mask Creation")
+        self._histogram_mask_cancel.setEnabled(False)
+        self._histogram_mask_cancel.clicked.connect(self._cancel_histogram_masks)
+        mask_layout.addWidget(self._histogram_mask_cancel)
 
         layout.addWidget(self._histogram_mask_section)
 
@@ -3467,7 +3487,6 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         for project_layer in bundle.layers:
             payload = project_layer.metadata
             layer_name = str(payload.get("name") or project_layer.layer_id)
-            self._remove_existing_app_layer(layer_name)
 
             layer_type = str(payload.get("layer_type") or "image")
             display = payload.get("display", {})
@@ -3476,6 +3495,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             layer_metadata = payload.get("metadata", {})
             if not isinstance(layer_metadata, dict):
                 layer_metadata = {}
+
+            identity = layer_metadata.get("layer_uuid")
+            if identity:
+                for existing in list(self._iter_viewer_layers()):
+                    if _layer_metadata(existing).get("layer_uuid") == identity:
+                        self.viewer.layers.remove(existing)
+            else:
+                self._remove_existing_app_layer(layer_name)
 
             kwargs = {
                 "name": layer_name,
@@ -3508,7 +3535,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             if getattr(layer, "name", None) != layer_name:
                 continue
             metadata = _layer_metadata(layer)
-            if metadata.get("heatmap_source") or metadata.get("mask_query_source"):
+            if metadata.get("heatmap_source") or metadata.get("mask_query_source") or metadata.get("mask_source"):
                 self.viewer.layers.remove(layer)
                 return
 
@@ -4958,6 +4985,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         save_layers = getattr(self, "_schedule_recipe_layer_save", None)
         if callable(save_layers):
             save_layers()
+        editor = getattr(self, "_mask_editor", None)
+        if editor is not None:
+            editor.refresh_sources()
 
     def _iter_viewer_layers(self) -> list:
         """Return current viewer layers as a list."""
@@ -5234,6 +5264,49 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             masks.append(layer)
         return masks
 
+    def _add_mask_editor_button(self, layout):
+        button = QPushButton("Open Mask Editor...")
+        button.clicked.connect(self._open_mask_editor)
+        layout.addWidget(button)
+        return button
+
+    def _open_mask_editor(self):
+        """Open one separate napari window for this project's mask editing."""
+        try:
+            self._workflow.require_project(source=True)
+            editor = getattr(self, "_mask_editor", None)
+            if editor is None:
+                import napari
+
+                from .mask_editor import MaskEditorWidget
+
+                preview = napari.Viewer(title="Neuron Navigator Mask Editor")
+                editor = MaskEditorWidget(self, preview)
+                editor._dock = preview.window.add_dock_widget(editor, name="Mask Editor", area="right")
+                editor.window().installEventFilter(editor)
+                self._mask_editor = editor
+                active = self.viewer.layers.selection.active
+                if active is not None and active.metadata.get("layer_uuid"):
+                    index = editor.source.findData(active.metadata["layer_uuid"])
+                    if index >= 0:
+                        editor.source.setCurrentIndex(index)
+            editor.reopen()
+            editor.refresh_sources()
+            editor._dock.show()
+            editor.window().show()
+            editor.window().raise_()
+            editor.window().activateWindow()
+        except (ValueError, RuntimeError) as exc:
+            show_warning(str(exc))
+
+    def _mask_layers_changed(self):
+        editor = getattr(self, "_mask_editor", None)
+        if editor is not None:
+            editor._invalidate()
+        save = getattr(self, "_schedule_recipe_layer_save", None)
+        if callable(save):
+            save()
+
     def _use_active_layer_as_mask(self):
         """Register an existing native-grid volume without copying its data."""
         from napari.layers import Image, Labels
@@ -5390,6 +5463,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         if not hasattr(self, "_mask_layer_selector"):
             return
 
+        registry = getattr(self, "_mask_registry", None)
+        if registry is None:
+            registry = self._mask_registry = MaskRegistry(self._mask_layers_changed)
+        registry.sync(self._iter_viewer_layers())
+
         masks = self._generated_mask_layers()
         mask_entries = []
         for layer in masks:
@@ -5397,6 +5475,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             mask_entries.append(
                 {
                     "name": layer.name,
+                    "id": layer_identity(layer),
                     "sources": metadata.get("source_heatmap_layers", [])
                     or (["Imported layer"] if metadata.get("mask_imported") else []),
                 }
@@ -5994,6 +6073,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         """Return the currently selected generated mask layers."""
         if not hasattr(self, "_mask_layer_selector"):
             return []
+        get_ids = getattr(self._mask_layer_selector, "get_selected_layer_ids", None)
+        if callable(get_ids):
+            identities = set(get_ids())
+            return [layer for layer in self._generated_mask_layers()
+                    if layer_identity(layer) in identities]
         names = set(self._mask_layer_selector.get_selected_layer_names())
         if not names:
             return []
@@ -6063,10 +6147,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             return
 
         action = "excluded" if self._mask_source_exclusion_enabled() else "included"
+        incomplete = any(_layer_metadata(layer).get("source_provenance_complete") is False
+                         for layer in selected_layers)
         label.setText(
             "Selected mask layer(s) were generated from "
             f"{len(source_file_ids)} unique source neuron(s); "
             f"source neurons will be {action}."
+            + (" Source provenance is incomplete; exclusions cover only known source neurons."
+               if incomplete else "")
         )
 
     def _on_mask_layer_selection_changed(self, selected_names: list[str]) -> None:
@@ -6267,6 +6355,16 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         create_mode = self._current_histogram_create_mode()
         created_layers = []
 
+        if getattr(getattr(self, "_workflow", None), "store", None) is not None:
+            from .mask_generation import start_histogram_masks
+
+            try:
+                start_histogram_masks(self, selected_layers, lower_threshold, upper_threshold,
+                                      create_mode, self._mask_bounds_source)
+            except (ValueError, RuntimeError) as exc:
+                self._histogram_status_label.setText(str(exc))
+            return
+
         try:
             if create_mode == "merged":
                 merged_volume = merge_heatmap_volumes(
@@ -6326,6 +6424,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         )
         self._refresh_mask_layer_options()
 
+    def _cancel_histogram_masks(self):
+        worker = getattr(self, "_histogram_mask_worker", None)
+        if worker is not None:
+            worker.cancelled.set()
+
     def _add_blurred_heatmap_layer(
         self,
         layer_name: str,
@@ -6334,14 +6437,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         sigma: float,
         merge_mode: str,
     ):
-        """Add or replace a blurred heatmap image layer."""
+        """Add an independent blurred heatmap variant."""
         from napari.utils.colormaps import Colormap
 
         validate_spatial_grids(source_layers)
 
-        for layer in list(self._iter_viewer_layers()):
-            if layer.name == layer_name:
-                self.viewer.layers.remove(layer)
+        layer_name = self._unique_layer_name(layer_name)
 
         blurred = smooth_heatmap_volume(volume, sigma=sigma)
         first_layer = source_layers[0]
@@ -6376,6 +6477,10 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         )
         metadata.update(_source_heatmap_filter_metadata(source_layers))
         metadata.update(source_set_metadata(source_layers))
+        metadata.pop("layer_uuid", None)
+        metadata.pop("mask_revision", None)
+        metadata.pop("rebuild_recipe", None)
+        metadata["mask_sources"] = source_records(source_layers, self._atlas)
 
         add_kwargs = {
             "name": layer_name,
@@ -6496,7 +6601,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         bounds_source: str,
         merge_mode: str,
     ):
-        """Add or replace a generated binary mask layer."""
+        """Add an independent generated binary mask layer."""
         from napari.utils import DirectLabelColormap
 
         validate_spatial_grids(source_layers)
@@ -6506,9 +6611,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             if getattr(source_layers[0], name, None) is not None
         }
 
-        for layer in list(self._iter_viewer_layers()):
-            if layer.name == layer_name:
-                self.viewer.layers.remove(layer)
+        layer_name = self._unique_layer_name(layer_name)
 
         labels = np.asarray(mask, dtype=np.uint8)
         rgba = _mask_layer_color(source_layers)
@@ -6530,6 +6633,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             colormap=DirectLabelColormap(color_dict=color_dict),
             metadata={
                 "mask_query_source": True,
+                "mask_source": True,
+                "mask_schema_version": 1,
+                "mask_sources": source_records(source_layers, self._atlas),
                 "source_heatmap_layers": [layer.name for layer in source_layers],
                 "file_ids": source_file_ids or None,
                 "source_file_ids": source_file_ids or None,
@@ -6550,6 +6656,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             },
             **transforms,
         )
+        layer_identity(layer)
         return layer
 
     def _add_set_intersection_mask(self, mask, source_layers):
@@ -6557,6 +6664,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         from napari.utils import DirectLabelColormap
 
         source_file_ids = self._source_file_ids_for_layers(source_layers)
+        mask_sources = source_records(source_layers, self._atlas)
         provenance = [
             {"name": layer.name, "metadata": deepcopy(_layer_metadata(layer))}
             for layer in source_layers
@@ -6579,6 +6687,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             }),
             metadata={
                 "mask_query_source": True,
+                "mask_source": True,
+                "mask_schema_version": 1,
+                "mask_sources": mask_sources,
                 "mask_operation": "intersection",
                 "source_mask_layers": [source.name for source in source_layers],
                 "source_masks": provenance,
@@ -8077,6 +8188,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             source_file_ids if self._mask_source_exclusion_enabled() else []
         )
         try:
+            for layer in layers:
+                validate_native_mask(layer, self._atlas)
             proceed, base_file_ids, scope_label, input_count = (
                 self._resolve_region_query_file_scope()
             )
@@ -8108,6 +8221,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._launch_mask_query(snapshot)
         except (ValueError, RuntimeError) as exc:
             logger.exception("Could not start mask search")
+            self._mask_query_progress.setVisible(False)
             self._regions_status_label.setText(f"Mask query failed: {exc}")
 
     def _launch_mask_query(self, snapshot):
@@ -8130,12 +8244,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._regional_query_snapshot = snapshot
         snapshot["mask_connections"] = []
         for layer in snapshot["layers"]:
-            signal = getattr(getattr(layer, "events", None), "data", None)
-            if signal is not None and callable(getattr(signal, "connect", None)):
-                signal.connect(self._on_mask_source_data_changed)
-                snapshot["mask_connections"].append(
-                    (signal, self._on_mask_source_data_changed)
-                )
+            for name in ("data", "paint", "scale", "translate", "rotate", "shear", "affine"):
+                signal = getattr(getattr(layer, "events", None), name, None)
+                if signal is not None and callable(getattr(signal, "connect", None)):
+                    signal.connect(self._on_mask_source_data_changed)
+                    snapshot["mask_connections"].append((signal, self._on_mask_source_data_changed))
         thread.started.connect(worker.run)
         worker.progress.connect(self._on_mask_query_progress)
         worker.finished.connect(self._on_mask_query_finished)
@@ -8244,6 +8357,15 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._regional_query_thread.wait(5000)
 
     def closeEvent(self, event):
+        histogram_worker = getattr(self, "_histogram_mask_worker", None)
+        if histogram_worker is not None:
+            histogram_worker.cancelled.set()
+            event.ignore()
+            return
+        editor = getattr(self, "_mask_editor", None)
+        if editor is not None and not editor.shutdown():
+            event.ignore()
+            return
         task = self.__dict__.get("_project_task")
         if task is not None:
             task[1].cancelled.set()

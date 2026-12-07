@@ -168,6 +168,8 @@ class ProjectWidgetMixin:
             connections = []
             for name in (
                 "data",
+                "paint",
+                "name",
                 "visible",
                 "opacity",
                 "colormap",
@@ -186,7 +188,7 @@ class ProjectWidgetMixin:
                     continue
                 callback = (
                     self._on_recipe_layer_data_changed
-                    if name == "data"
+                    if name in {"data", "paint"}
                     else self._schedule_recipe_layer_save
                 )
                 signal.connect(callback)
@@ -663,10 +665,13 @@ class ProjectWidgetMixin:
             if key in current_ids
         }
         names = {item["metadata"]["name"] for item in layers}
+        identities = {item["metadata"]["metadata"].get("layer_uuid") for item in layers}
         layers.extend(
             item
             for item in self._recipe_pending_layers
-            if item["metadata"]["name"] not in names
+            if (item["metadata"]["metadata"].get("layer_uuid") not in identities
+                if item["metadata"]["metadata"].get("layer_uuid")
+                else item["metadata"]["name"] not in names)
         )
         store.save_interface(
             {

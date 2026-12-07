@@ -837,7 +837,7 @@ def _is_app_created_layer(layer: Any) -> bool:
     metadata = getattr(layer, "metadata", None)
     if not isinstance(metadata, Mapping):
         return False
-    return bool(metadata.get("heatmap_source") or metadata.get("mask_query_source"))
+    return bool(metadata.get("heatmap_source") or metadata.get("mask_query_source") or metadata.get("mask_source"))
 
 
 def _layer_kind(layer: Any) -> str:

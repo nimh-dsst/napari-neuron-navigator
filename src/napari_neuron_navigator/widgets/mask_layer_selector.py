@@ -58,13 +58,14 @@ class MaskLayerSelectorWidget(QWidget):
 
     def set_mask_layers(self, masks: list[dict[str, object]]) -> None:
         """Populate the selector with mask layer metadata."""
-        checked_names = set(self.get_selected_layer_names())
+        checked_ids = set(self.get_selected_layer_ids())
         self._tree.blockSignals(True)
         self._tree.clear()
         self._items_by_name.clear()
 
         for mask in masks:
             name = str(mask.get("name", ""))
+            identity = str(mask.get("id", name))
             sources = mask.get("sources", [])
             if isinstance(sources, (list, tuple)):
                 source_text = ", ".join(str(value) for value in sources)
@@ -73,8 +74,8 @@ class MaskLayerSelectorWidget(QWidget):
 
             item = QTreeWidgetItem(self._tree, [name, source_text])
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(0, Qt.Checked if name in checked_names else Qt.Unchecked)
-            item.setData(0, Qt.UserRole, name)
+            item.setCheckState(0, Qt.Checked if identity in checked_ids else Qt.Unchecked)
+            item.setData(0, Qt.UserRole, identity)
             self._items_by_name[name] = item
 
         self._tree.blockSignals(False)
@@ -119,8 +120,12 @@ class MaskLayerSelectorWidget(QWidget):
         )
 
     def _emit_selection_changed(self) -> None:
-        """Emit the selection_changed signal with selected mask layer names."""
-        self.selection_changed.emit(self.get_selected_layer_names())
+        """Emit stable IDs; display-name access remains available for old callers."""
+        self.selection_changed.emit(self.get_selected_layer_ids())
+
+    def get_selected_layer_ids(self) -> list[str]:
+        return [str(item.data(0, Qt.UserRole)) for item in self._items_by_name.values()
+                if item.checkState(0) == Qt.Checked]
 
     def get_selected_layer_names(self) -> list[str]:
         """Return the checked mask layer names."""

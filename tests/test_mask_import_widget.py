@@ -146,7 +146,10 @@ def test_existing_generated_mask_keeps_its_provenance(import_owner):
     owner.viewer.layers.append(layer)
     owner.viewer.layers.selection.active = layer
     owner._use_layer_as_mask_btn.click()
-    assert layer.metadata == metadata
+    assert {key: layer.metadata[key] for key in metadata} == metadata
+    identity = layer.metadata["layer_uuid"]
+    owner._use_layer_as_mask_btn.click()
+    assert layer.metadata["layer_uuid"] == identity
 
 
 def test_registered_float_image_persists_as_an_image_mask(import_owner, tmp_path):

@@ -8,10 +8,11 @@ platforms = ["win-64", "osx-arm64", "linux-64"]
 [tasks]
 test = "pytest -v"
 # Canvas integration checks require a working desktop OpenGL context.
-test-rendering = { cmd = "pytest -v tests/test_3d_display_flip.py tests/test_flatmap_style_rendering.py", env = { NN_RUN_RENDERING_TESTS = "1" } }
+test-rendering = { cmd = "pytest -v tests/test_3d_display_flip.py tests/test_flatmap_style_rendering.py tests/test_mask_editor_rendering.py", env = { NN_RUN_RENDERING_TESTS = "1" } }
 test-cov = "pytest -v --cov=napari_neuron_navigator --cov-report=xml"
 # This suite uses synthetic data and no Qt fixtures or downloaded atlas.
 test-region-profile = { cmd = "pytest -v --tb=long tests/test_region_profile_stage0.py tests/test_region_profile_stage1.py tests/test_region_query_stage2.py", env = { PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1" } }
+test-mask-editor = { cmd = "pytest -v tests/test_mask_operations.py tests/test_nrrd_mask_import.py", env = { PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1" } }
 build = "python scripts/cleanup_legacy_install.py && pip install -e . --no-deps"
 napari = { cmd = "napari", depends-on = ["build"] }
 download-test-data = "python scripts/download_test_data.py"
