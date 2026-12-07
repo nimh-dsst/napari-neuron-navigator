@@ -31,6 +31,12 @@ def test_fullscreen_mask_editor_closes_without_native_ghost(tmp_path):
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     result = json.loads((tmp_path / "result.json").read_text())
+    assert result["tool_menu_and_save_visible"]
+    assert result["chosen_label_color_saved"]
+    assert result["template_visible_by_default"]
+    assert result["atlas_reference_layers"] == 3
+    assert result["reference_region_selection_independent"]
+    assert result["mask_colors_visible_with_references"]
     assert result["fullscreen_close_cycles"] == 3
     assert result["native_windows_dismissed"]
     assert result["editor_window_and_canvas_reused"]

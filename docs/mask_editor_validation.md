@@ -5,6 +5,111 @@ implemented on `182-mask-editor`. **Open Mask Editor...** is available in
 Tools, Histogram, and the Regions mask page. Completed masks are independent
 project layers; previews belong to the separate editor window.
 
+## Atlas References tab — 2026-12-07
+
+The editor now has top-level **Masks** and **References** tabs. The fluorescent
+template is enabled by default and loads automatically at 30% opacity when
+the editor opens with an atlas, or when one becomes available in the open
+editor. Loading waits for any active mask operation. Reopening retains an
+existing background without duplicating it and respects an explicit clear/off
+choice. This default-on follow-up passed **64 editor tests** and the native
+rendering/fullscreen regression, which now verifies the template appears before
+any **Apply references** action. References has
+**Background** controls for the loaded atlas's grayscale reference template and
+a **Regions** tab with its own searchable hierarchy picker, segmentation and
+mesh display checkboxes, and independent opacity sliders. **Apply references**
+loads the requested context; **Clear references** removes only that context.
+The reference picker does not alter the Allen-region operands used by mask
+operations. Parent segmentation includes descendants; meshes omit redundant
+selected descendants when their parent is selected. Missing meshes are named
+in the status message.
+
+Atlas arrays and mesh files load in the existing cancellable worker. Reference
+volumes use the native atlas voxel grid, and surfaces use the shared surface
+axis-order compatibility helper with physical-to-voxel scaling. New reference
+layers are placed behind masks, and the active draft selection is restored.
+They survive preview replacement, object detection, **Discard All**, and
+editor hide/reopen, and are excluded from **Create Mask(s)** and main-viewer
+project masks. Atlas changes clear obsolete reference layers and selections.
+Failed loads retain existing context; cancelled and stale loads cannot publish.
+
+The focused mask/editor/reference/surface group passed **179 tests**, including
+**61 editor cases** and nine new reference cases. Checks cover independent
+pickers, exact segmentation voxels, parent selection, native mesh spacing and
+axis permutations, opacity, retained previews/references, missing meshes,
+cancelled/stale work, and exclusion from saved masks. UC-033 records the new
+manual workflow with status **Not run**.
+
+The final native desktop regression passed with all three reference layer types,
+independent region selections, saved label colors, and three fullscreen
+hide/reopen cycles. Slice/3D screenshots and the References controls were
+visually inspected. A rendered-pixel assertion checks that both synthetic mask
+colors remain visible with the references displayed; segmentation and mesh
+context use translucent blending without depth writes so they do not hide
+masks inside their volumes. The editor's preferred width stays at 460 pixels.
+Artifacts are under `/private/tmp/mask-editor-references-verified-20261207/`.
+
+## Color chooser and compact controls — 2026-12-07
+
+**Set label color…** opens a color chooser for the selected positive label in
+the active draft layer. Background, source context, and absent previews disable
+the action. Accepting changes that label's display color while preserving the
+other existing colors and voxel values; cancelling leaves the draft unchanged.
+Colors survive publication, project reopening, and subsequent editable copies.
+Saving captures the complete current palette and rejects a result if the
+palette changes during saving. Previously unseen painted IDs stay visible.
+
+The source controls are grouped in an initially expanded **Source and labels**
+section. **Tool** is a permanent dropdown containing all five tools, and only
+the active tool's content scrolls. **Advanced / grid details** and **Choose
+regions** start collapsed. The output name and side-by-side **Create Mask(s)**
+and **Discard All** actions remain outside the scroll area; progress/cancel
+controls appear during work. The dock's vertical size policy is reset after
+napari wraps it, so the tool area uses the available window height rather than
+leaving unused space below the editor.
+
+The focused mask/editor/query/project group passed **112 tests**, including
+**52 editor cases**. Added checks cover targeted cyclic/direct palette edits,
+cancellation/background handling, uint64 IDs, exact source/voxel preservation,
+saved/restored palettes, changes during saving, and visible navigation/save
+actions at 600- and 760-pixel editor heights. The uint64 check also exposed a
+napari accelerated-colormap requirement for a writable rendering buffer; the
+dim source context is protected through its noneditable layer state.
+
+The final native desktop regression also passed, including three fullscreen
+hide/reopen cycles. At a 1250×760 window size the script checks that the editor
+uses at least 90% of its dock height and that source controls, tool selection,
+and save/discard actions remain visible while each tool scrolls. The final
+Objects and Allen Regions screenshots were visually inspected: the Objects
+controls fit without an outer vertical scrollbar, and the source/tool/footer
+remain visible. The painted label's chosen green color was checked in the
+rendered preview and saved layer. Screenshots and `result.json` are under
+`/private/tmp/mask-editor-color-layout-rendering-final-20261207/`.
+
+UC-030 and UC-032 describe the color and layout changes. Human verification
+remains **Not run** for these additions.
+
+## Label-value dropdown — 2026-12-07
+
+**Label values** replaces the comma-separated text field with the existing
+searchable checkbox dropdown used elsewhere in the plugin. It lists positive
+integer values present in the source mask, or their union across selected
+**Combine Masks** inputs. Zero is excluded; all labels start checked. Users can
+search, toggle multiple checkboxes without closing the dropdown, select all,
+or clear the selection. An empty selection requires choosing a label before
+previewing. Empty masks remain valid, and scalar Image masks retain their
+all-positive-voxel behavior.
+
+Choices refresh after source edits, additions/removals, or a source change;
+renaming preserves selections. Scans use slabs and cache the result until the
+input changes. Large integer IDs are preserved without floating-point conversion.
+
+The focused editor/operations/NRRD/import/query/dropdown group passed **101
+tests**, including **46 editor cases**, with Qt outside the sandbox. Coverage
+includes real mouse clicks keeping the menu open, imported uint64 IDs, exact
+selected voxels, source edits, empty selections/masks, and combined inputs.
+UC-030 and UC-031 describe the controls; human verification remains **Not run**.
+
 ## Reusable editor and macOS fullscreen hiding — 2026-12-07
 
 The user reproduced a frozen image/ghost window when closing the fullscreen
@@ -17,7 +122,7 @@ available when **Open Mask Editor...** shows it again. Active operations continu
 while hidden. On macOS, hiding waits until the native fullscreen transition has
 finished; reopening during that transition cancels the pending hide.
 
-**Discard All**, directly below **Create Mask(s)**, explicitly cancels active
+**Discard All**, alongside **Create Mask(s)**, explicitly cancels active
 work and clears temporary editor layers, edits, object/overlap tables, pending
 outputs, and the output name. It retains the editor window/canvas and all source
 and saved masks. Late results cannot repopulate discarded work or publish a
@@ -52,7 +157,7 @@ also completes a dilation while hidden, exercises **Discard All**, and successfu
 creates another preview using that same viewer. Main-viewer layer identities
 and voxels stay unchanged. The expanded
 script's screenshot was inspected to confirm that **Discard All** is visible
-below **Create Mask(s)**. Ruff and `git diff --check` passed.
+near **Create Mask(s)**. Ruff and `git diff --check` passed.
 
 This regression is also part of `pixi run test-rendering` on macOS. On 2026-12-07,
 the user confirmed that closing the fullscreen mask editor now works. Manual

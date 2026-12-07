@@ -61,6 +61,7 @@ Unless a use case says otherwise:
 | [UC-025](#uc-025-cluster-mos-neurons-by-regional-neurite-profiles) | Cluster regional neurite profiles and inspect MOs cohorts with post hoc annotation overlays | Not run |
 | [UC-026](#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns) | Search single/multiple Tags, delete Tags, and color annotated neurons while retaining the cohort | Not run |
 | [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, recall and rebuild them, and compare spatial regions | Not run |
+| [UC-033](#uc-033-display-atlas-references-while-editing-masks) | Display an atlas background, selected region segmentation, and meshes in the Mask Editor | Not run |
 
 ### UC-001: Download an Allen Mouse Atlas
 
@@ -4027,9 +4028,39 @@ splits bilateral objects connected across the midline.
    are added, renamed, or removed. With no masks, it reads **No masks available
    in the main window.** The explanation says the editor opens in a separate
    window and **Create Mask(s)** imports edited masks as new main-window layers.
-2. **Action:** Select **Source mask**, optionally enter positive **Label IDs**,
-   and click **Preview Editable Copy**. Paint/erase using napari's Labels tools,
-   enter an output name, then click **Create Mask(s)**.
+   Resize the editor to an ordinary window height (600–760 pixels). In **Masks**, use **Tool**
+   to switch between **Objects**, **Morphology**, **Combine Masks**, **Allen
+   Regions**, and **Import**, and scroll each tool's contents.
+   **Expected:** **Source and labels**, **Tool**, the output name, **Create
+   Mask(s)**, and **Discard All** remain accessible outside the tool's scroll
+   area. **Source and labels** starts expanded and can be collapsed to make
+   more room. **Advanced / grid details** starts collapsed and contains the
+   memory budget and grid information. **Choose regions** in **Allen Regions**
+   starts collapsed; expanding it reveals the region tree and region operations.
+   **References** provides independent atlas display controls; see UC-033.
+2. **Action:** Select **Source mask** and open **Label values**. For an imported
+   integer-label mask, use a volume containing background `0` and at least two
+   known positive values, such as `7` and `300`. Search and check multiple values,
+   or use **Select all labels**. Click **Preview Editable Copy**.
+   **Expected:** The searchable dropdown lists the positive values actually
+   present in the selected mask, in numeric order, with every value checked by
+   default. Zero is excluded. The dropdown stays open when toggling checkboxes;
+   **Clear selection** makes preview actions request at least one label.
+   Selecting another source refreshes the choices and selects all its values.
+   Renaming preserves a subset; painting/erasing a source updates its choices.
+   A binary mask offers only `1`; an empty mask reads **No nonzero labels**.
+   With all values selected, an editable copy retains the original label IDs;
+   a restricted selection produces a binary copy of only the checked values.
+   In the editor's napari layer list, select the draft and select a positive
+   **label** value in the layer controls. Click **Set label color…**, choose a
+   specific color, and accept. Repeat and cancel the color dialog.
+   **Expected:** Only the chosen label's display color changes. Other existing
+   label colors and all voxels stay unchanged, and background `0` stays
+   transparent. Cancelling leaves the palette unchanged. The button is disabled
+   for background, source context, or an absent preview. Chosen colors survive
+   **Create Mask(s)**, project reopening, and making a new editable copy.
+   **Action:** Paint/erase using napari's Labels tools, enter an output name,
+   then click **Create Mask(s)**.
    **Expected:** The draft changes independently. A new layer appears in the
    main viewer and is saved in the project; the source is unchanged. Renaming
    the source preserves its identity and selector checkmarks.
@@ -4081,7 +4112,7 @@ splits bilateral objects connected across the midline.
    name. Active work continues while hidden; reopening during fullscreen exit
    cancels the pending hide.
 9. **Action:** With unsaved edits and object/overlap results displayed, click
-   **Discard All**, directly below **Create Mask(s)**. Repeat during an operation
+   **Discard All**, alongside **Create Mask(s)**. Repeat during an operation
    and during saving. Then click **Preview Editable Copy** again.
    **Expected:** Temporary editor layers, edits, pending outputs, result tables,
    and output name clear. Active work is cancelled without late results or a
@@ -4098,6 +4129,10 @@ splits bilateral objects connected across the midline.
   Label/transform regression steps were added on 2026-12-07.
   Tools subsection layout checks were added on 2026-12-07; human verification
   of that layout is **Not run**.
+  Label-value dropdown checks were added on 2026-12-07; human verification
+  of those controls is **Not run**.
+  Color-picker and compact editor layout checks were added on 2026-12-07;
+  human verification of these controls is **Not run**.
   **Fullscreen dismissal failed on 2026-12-07 (user report):** Closing the mask
   editor while it is in macOS Full Screen leaves a frozen image/ghost window;
   Python keeps running. This is distinct from the Python crash seen during
@@ -4143,10 +4178,12 @@ the inputs or requiring neuron-set membership.
 3. **Action:** Under **Combine Masks**, select at least two sources and click
    **Preview Intersection** or **Preview Union**, then **Create Mask(s)**.
    Repeat with imported masks, disjoint masks, and three inputs.
-   **Expected:** Foreground is finite positive voxels or explicitly chosen
-   labels. Intersection retains shared voxels; union retains any included
-   voxels. Empty outputs are identified. Inputs stay unchanged and queries do
-   not require set membership.
+   **Expected:** **Label values** lists the union of positive integer values
+   present in the selected masks; checked values apply to every input. All
+   values are selected initially. Foreground is finite positive voxels or
+   explicitly checked labels. Intersection retains shared voxels; union retains
+   any included voxels. Empty outputs are identified. Inputs stay unchanged and
+   queries do not require set membership.
 4. **Action:** Repeat an operation under the same output name. Try mismatched
    shapes, origins, scales, rotations, and frames; cancel a job; reopen the project.
    **Expected:** New identities/names preserve earlier results. Incompatible
@@ -4159,6 +4196,8 @@ the inputs or requiring neuron-set membership.
 - Date recorded: **2026-12-04**
 - Notes: Exact synthetic array tests cover morphology, empty results,
   connectivity, Boolean operations, transform validation, and cancellation.
+  Label-value dropdown checks were added on 2026-12-07 and remain **Not run**
+  as a human workflow.
 
 ### UC-032: Inspect Allen Region Overlap and Create Anatomical Masks
 
@@ -4176,7 +4215,8 @@ and create masks by intersection or union with selected anatomical regions.
 
 **Steps and expected results**
 
-1. **Action:** Choose the mask and **Allen Regions → Calculate Allen Overlap**.
+1. **Action:** Choose the mask, set **Tool** to **Allen Regions**, and click
+   **Calculate Allen Overlap**.
    **Expected:** The table lists region ID, acronym/name, overlap voxels,
    physical volume in µm³, and **% of selected mask**. The denominator is
    reported; background/unknown IDs are distinct from named regions.
@@ -4191,7 +4231,8 @@ and create masks by intersection or union with selected anatomical regions.
    the hierarchy and hemisphere settings of that calculation, independently
    of **Include descendants** for region-tree operations. Recalculate overlap
    to change the table's settings.
-3. **Action:** Select regions in the region tree, choose **Include descendants**
+3. **Action:** Expand **Choose regions**. Select regions in the region tree,
+   choose **Include descendants**
    and **Both hemispheres**, **Left**, or **Right**. Click **Preview Region
    Intersection** or **Preview Region Union**, then **Create Mask(s)**.
    **Expected:** Selected region operands are unioned before the chosen Boolean
@@ -4210,6 +4251,85 @@ and create masks by intersection or union with selected anatomical regions.
 - Date recorded: **2026-12-04**
 - Notes: Synthetic atlas counts and editor integration are automated. Biological
   interpretation still requires visual inspection of the chosen real dataset.
+
+### UC-033: Display Atlas References While Editing Masks
+
+**Capability**
+
+Use the loaded atlas's reference background, selected region segmentation, and
+3D region meshes as anatomical context in the Mask Editor. A dedicated region
+picker controls these displays independently of the regions used for mask
+intersection, union, and overlap operations.
+
+**Prerequisites**
+
+- Open a project and neuron Parquet, load the matching atlas, and register or
+  generate a mask in the main viewer. For the canonical
+  `isocortex_total_right_brainglobe_flatmap.parquet`, use `allen_mouse_25um` and
+  a native-grid `(528, 320, 456)` mask as described in UC-028.
+- Record the source mask name and foreground voxel count. Use `MOs` and its
+  child `MOs5` to exercise parent/child selection; use `SSp-bfd` as a second
+  independent region. Keep a copy of the original mask for comparison.
+- The automated synthetic setup is available through
+  `pixi run python scripts/verify_mask_editor.py --output-dir <external folder>`.
+
+**Steps and expected results**
+
+1. **Action:** Click **Open Mask Editor...**. In **Masks**, select the source
+   and click **Preview Editable Copy**. In **Tool → Allen Regions**, choose a
+   region for mask operations and record the selection.
+   **Expected:** The draft is independent of the source. The editor has
+   separate **Masks** and **References** tabs.
+2. **Action:** Open **References → Background** and inspect **Show atlas
+   fluorescent background**. Scroll through slices and adjust **Background
+   opacity**. Turn the background off and click **Apply references**, then
+   turn it back on and apply again.
+   **Expected:** The background starts checked and loads automatically at 30%
+   opacity when the editor opens with an atlas, or when an atlas becomes
+   available while it is open. No initial **Apply references** click is needed.
+   The grayscale template appears behind the draft. Clearing references or
+   explicitly switching it off is respected when reopening the same editor.
+   The source and draft voxel values remain unchanged; the existing draft
+   remains selected and can still be saved. No layer is added to the main viewer.
+3. **Action:** Open **References → Regions**, search for and check `MOs`, enable
+   **Show region segmentation**, and click **Apply references**. Adjust
+   **Segmentation opacity**. Return to **Masks** and inspect the mask-operation
+   region selection recorded in step 1.
+   **Expected:** `MOs` and its descendants appear in atlas colors, with other
+   voxels transparent. The reference picker and mask-operation picker retain
+   their independent selections. Opacity changes update the reference display.
+4. **Action:** Enable **Show region meshes (3D)** and click **Apply references**.
+   Inspect the draft, segmentation, and surface in 3D; transpose the display axes.
+   Also check `MOs5` and apply again, then add `SSp-bfd` and repeat.
+   **Expected:** Mesh display switches the editor to 3D. Surfaces surround the
+   corresponding anatomical regions and follow the same atlas axes and spacing
+   as the volume. A selected parent suppresses its redundant child mesh, while
+   an independent selected region gets its own surface. Missing meshes are
+   reported by region rather than silently omitted. Reapplying replaces prior
+   references without accumulating duplicate layers.
+5. **Action:** Return to **Masks**, make another preview, run **Find Objects**,
+   and use **Discard All**. Close/reopen the editor. Create another editable
+   copy, then click **References → Clear references**.
+   **Expected:** Preview replacement, object detection, **Discard All**, and
+   closing/reopening retain the atlas references. **Clear references** removes
+   only reference layers and resets their display checkboxes; the current
+   editable draft and all main-viewer masks remain intact.
+6. **Action:** Display references again and click **Create Mask(s)** for a
+   current draft. Repeat reference loading with no regions selected, cancel a
+   load, and change/unload the atlas during loading. Try without a loaded atlas.
+   **Expected:** Only the draft becomes a saved mask; reference volumes and
+   surfaces remain editor context. A missing region selection produces an
+   explanation while retaining existing references. Cancelled or stale loads
+   cannot add new reference layers. Atlas changes clear the previous atlas's
+   references and selections. Without an atlas, reference controls explain
+   that one must be loaded in the main window.
+
+**Manual verification**
+
+- Status: **Not run**
+- Date recorded: **2026-12-07**
+- Notes: Synthetic Qt and desktop rendering checks are separate from human
+  verification of this workflow on the chosen atlas and biological mask.
 
 ## Use-Case Template
 

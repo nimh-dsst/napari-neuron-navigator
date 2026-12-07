@@ -5299,6 +5299,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 preview = napari.Viewer(title="Neuron Navigator Mask Editor")
                 editor = MaskEditorWidget(self, preview)
                 editor._dock = preview.window.add_dock_widget(editor, name="Mask Editor", area="right")
+                # napari gives dock contents a Maximum vertical policy. Let
+                # the active tool use the full dock height instead.
+                editor.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
                 editor.window().installEventFilter(editor)
                 self._mask_editor = editor
                 active = self.viewer.layers.selection.active

@@ -142,6 +142,7 @@ class PreparedMask:
     grid: MaskGrid
     metadata: dict = field(default_factory=dict)
     artifact: str | None = None
+    colormap: object | None = None
 
 
 def mask_colormap(color):
@@ -176,7 +177,9 @@ def publish_masks(owner, outputs):
                 metadata.setdefault("mask_revision", 0)
                 metadata.setdefault("mask_schema_version", 1)
                 options = {}
-                if metadata.get("color"):
+                if output.colormap is not None:
+                    options["colormap"] = deepcopy(output.colormap)
+                elif metadata.get("color"):
                     options["colormap"] = mask_colormap(metadata["color"])
                 layer = owner.viewer.add_labels(
                     output.data,

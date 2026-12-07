@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from qtpy.QtCore import Qt
 
 from napari_neuron_navigator.mask_layers import PreparedMask, publish_masks
 from napari_neuron_navigator.mask_models import MaskGrid, layer_affine, layer_identity
@@ -86,6 +87,624 @@ def test_editable_copy_is_independent_and_atomically_saved(
         "Source",
         "Edited",
     }
+
+
+def label_choices(editor):
+    return [
+        editor.labels.items.item(index).text()
+        for index in range(editor.labels.items.count())
+    ]
+
+
+@pytest.fixture
+def editor_references(editor, owner, tmp_path, atlas):
+    source = add_source(owner, tmp_path)
+    atlas.reference = np.arange(atlas.annotation.size, dtype=np.uint16).reshape(
+        atlas.annotation.shape
+    )
+    for region_id, rgb in ((10, [255, 0, 0]), (11, [0, 255, 0]), (12, [0, 0, 255])):
+        atlas.structures[region_id]["rgb_triplet"] = rgb
+    points = np.asarray(
+        [[0, 0, 0], [10, 0, 0], [0, 20, 0], [0, 0, 30]], dtype=np.float32
+    )
+    faces = np.asarray([[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]], dtype=np.int32)
+    atlas.mesh_from_structure = lambda _acronym: SimpleNamespace(
+        points=points, cells=[SimpleNamespace(type="triangle", data=faces)]
+    )
+    source.data = (atlas.annotation > 0).astype(np.uint8)
+    source.metadata["atlas_name"] = atlas.atlas_name
+    owner._atlas = atlas
+    editor.refresh_sources()
+    return editor.references, atlas, source
+
+
+def test_editor_reference_background_and_segmentation_are_independent(
+    editor, editor_references, owner, qt_app
+):
+    refs, atlas, source = editor_references
+    assert [editor.editor_tabs.tabText(i) for i in range(2)] == ["Masks", "References"]
+    assert refs.region_selector is not editor.region_picker
+    editor.region_picker.set_selected_ids([12])
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    draft = editor._draft_layer()
+    before = draft.data.copy()
+    revision = editor._input_revision
+    refs.region_selector.set_selected_ids([11])
+    refs.show_template.setChecked(True)
+    refs.show_segmentation.setChecked(True)
+    refs.apply_button.click()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert len(refs.layers()) == 2, editor.status.text()
+    background, segments = refs.layers()
+    assert background.data is atlas.reference
+    np.testing.assert_array_equal(
+        segments.data, np.where(atlas.annotation == 11, 11, 0)
+    )
+    assert not segments.editable
+    assert segments.blending == "translucent_no_depth"
+    np.testing.assert_allclose(segments.colormap.map(11), [0, 1, 0, 1])
+    assert editor.region_picker.get_selected_ids(include_children=False) == [12]
+    assert editor._input_revision == revision
+    assert editor.preview_viewer.layers.selection.active is draft
+    assert editor.create.isEnabled()
+    np.testing.assert_array_equal(draft.data, before)
+    assert list(owner.viewer.layers) == [source]
+    refs.template_opacity.setValue(65)
+    refs.segmentation_opacity.setValue(42)
+    assert background.opacity == pytest.approx(0.65)
+    assert segments.opacity == pytest.approx(0.42)
+    refs.apply()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert len(refs.layers()) == 2  # Applying again replaces, rather than duplicates.
+    assert [layer.name for layer in refs.layers()] == [
+        "Atlas background",
+        "Reference region segmentation",
+    ]
+
+
+def test_default_template_loads_on_open_and_respects_clear(
+    editor, editor_references, qt_app
+):
+    refs, atlas, _source = editor_references
+    assert refs.show_template.isChecked()
+    editor.reopen()
+    _wait(qt_app, lambda: editor.thread is None and len(refs.layers()) == 1)
+    background = refs.layers()[0]
+    assert background.data is atlas.reference
+    assert background.visible and background.opacity == pytest.approx(0.3)
+    editor.reopen()
+    qt_app.processEvents()
+    assert editor.thread is None
+    assert refs.layers() == [background]
+    refs.clear()
+    editor.reopen()
+    qt_app.processEvents()
+    assert not refs.show_template.isChecked()
+    assert not refs.layers()
+    assert editor.thread is None
+
+
+def test_default_template_waits_for_active_mask_operation(
+    editor, editor_references, qt_app
+):
+    refs, _atlas, source = editor_references
+    editor.preview_copy()
+    editor.reopen()
+    _wait(qt_app, lambda: editor.thread is None and len(refs.layers()) == 1)
+    np.testing.assert_array_equal(editor._draft_layer().data, source.data)
+    assert editor.create.isEnabled()
+    assert editor.preview_viewer.layers.selection.active is editor._draft_layer()
+
+
+def test_default_template_loads_when_atlas_becomes_available(
+    editor, editor_references, owner, qt_app
+):
+    refs, atlas, _source = editor_references
+    owner._atlas = None
+    editor.refresh_sources()
+    assert not refs.pages.isEnabled()
+    editor.show()
+    owner._atlas = atlas
+    editor.refresh_sources()
+    _wait(qt_app, lambda: editor.thread is None and len(refs.layers()) == 1)
+    assert refs.show_template.isChecked()
+    assert refs.layers()[0].data is atlas.reference
+    editor.hide()
+
+
+def test_reference_layers_survive_preview_replacement_discard_and_hide(
+    editor, editor_references, qt_app
+):
+    refs, _atlas, _source = editor_references
+    refs.show_template.setChecked(True)
+    refs.apply()
+    _wait(qt_app, lambda: editor.thread is None)
+    background = refs.layers()[0]
+    editor.find_objects()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert refs.layers() == [background]
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    draft = editor._draft_layer()
+    editor.show()
+    editor.hide_editor()
+    editor.reopen()
+    assert editor._draft_layer() is draft
+    assert refs.layers() == [background]
+    editor.discard_all()
+    assert refs.layers() == [background]
+    assert not editor._draft_layers()
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    draft = editor._draft_layer()
+    refs.clear_button.click()
+    assert not refs.layers()
+    assert editor._draft_layer() is draft
+    assert not refs.show_template.isChecked()
+
+
+def test_reference_meshes_and_parent_segmentation_stay_in_atlas_axes(
+    editor, editor_references, qt_app
+):
+    refs, atlas, _source = editor_references
+    refs.show_template.setChecked(False)
+    requested = []
+    load_mesh = atlas.mesh_from_structure
+    atlas.mesh_from_structure = lambda acronym: (
+        requested.append(acronym),
+        load_mesh(acronym),
+    )[1]
+    refs.region_selector.set_selected_ids([10, 11])
+    refs.show_segmentation.setChecked(True)
+    refs.show_meshes.setChecked(True)
+    refs.apply()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert requested == ["P"]
+    assert len(refs.layers()) == 2, editor.status.text()
+    segments, mesh = refs.layers()
+    np.testing.assert_array_equal(segments.data, atlas.annotation)
+    np.testing.assert_allclose(mesh.scale, 1 / np.asarray(atlas.resolution))
+    np.testing.assert_allclose(mesh.data_to_world(mesh.data[0][1]), [1, 0, 0])
+    assert editor.preview_viewer.dims.ndisplay == 3
+    editor.preview_viewer.dims.order = (2, 0, 1)
+    np.testing.assert_array_equal(mesh._view_vertices, mesh.data[0][:, [2, 0, 1]])
+
+
+def test_unavailable_reference_meshes_are_reported(editor, editor_references, qt_app):
+    refs, atlas, _source = editor_references
+    refs.show_template.setChecked(False)
+    load_mesh = atlas.mesh_from_structure
+
+    def missing(acronym):
+        if acronym == "A":
+            raise FileNotFoundError("No mesh file")
+        return load_mesh(acronym)
+
+    atlas.mesh_from_structure = missing
+    refs.region_selector.set_selected_ids([11, 12])
+    refs.show_meshes.setChecked(True)
+    refs.apply()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert len(refs.layers()) == 1
+    assert refs.layers()[0].metadata["region_id"] == 12
+    assert "Meshes unavailable: A" in refs.status.text()
+
+
+@pytest.mark.parametrize("change", ["cancel", "selection", "atlas"])
+def test_cancelled_or_stale_references_do_not_publish(
+    editor, editor_references, owner, qt_app, monkeypatch, change
+):
+    from napari_neuron_navigator.widgets import mask_editor_references
+
+    refs, _atlas, _source = editor_references
+    started, release = threading.Event(), threading.Event()
+    real = mask_editor_references.prepare_references
+
+    def gated(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mask_editor_references, "prepare_references", gated)
+    refs.show_template.setChecked(True)
+    refs.apply()
+    _wait(qt_app, started.is_set)
+    if change == "cancel":
+        editor.cancel_job()
+    elif change == "selection":
+        refs.region_selector.set_selected_ids([12])
+    else:
+        owner._atlas = None
+        editor.refresh_sources()
+    release.set()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert not refs.layers()
+    if change == "atlas":
+        assert not refs.pages.isEnabled()
+
+
+def test_reference_failure_preserves_loaded_context(editor, editor_references, qt_app):
+    refs, _atlas, _source = editor_references
+    refs.show_template.setChecked(True)
+    refs.apply()
+    _wait(qt_app, lambda: editor.thread is None)
+    background = refs.layers()[0]
+    refs.show_segmentation.setChecked(True)
+    refs.apply()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert refs.layers() == [background]
+    assert "Choose at least one region" in refs.status.text()
+
+
+def test_reference_layers_are_excluded_from_saved_masks(
+    editor, editor_references, owner, qt_app
+):
+    refs, _atlas, source = editor_references
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    refs.show_template.setChecked(True)
+    refs.show_segmentation.setChecked(True)
+    refs.region_selector.set_selected_ids([11])
+    refs.apply()
+    _wait(qt_app, lambda: editor.thread is None)
+    editor.output_name.setText("Mask with reference context")
+    editor.commit_outputs()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert len(owner.viewer.layers) == 2
+    np.testing.assert_array_equal(owner.viewer.layers[-1].data, source.data)
+    assert len(refs.layers()) == 2
+    state = owner._workflow.store.get_artifact(
+        owner._workflow.store.data["interface_state"]
+    )
+    assert {record["metadata"]["name"] for record in state["layers"]} == {
+        source.name,
+        "Mask with reference context",
+    }
+
+
+def test_imported_label_dropdown_filters_actual_voxels(editor, owner, qt_app, tmp_path):
+    import nrrd
+
+    add_source(owner, tmp_path)
+    data = np.zeros(owner._atlas.annotation.shape, dtype=np.uint64)
+    large_id = 2**60 + 7
+    data[0, 0, :3] = [2, 300, large_id]
+    path = tmp_path / "multilabel.nrrd"
+    nrrd.write(str(path), data)
+    editor.import_convention.setCurrentIndex(
+        editor.import_convention.findData("native")
+    )
+    editor.registered_import.setChecked(True)
+    editor.import_nrrd(path=str(path))
+    _wait(qt_app, lambda: editor.thread is None)
+    editor.commit_outputs()
+    _wait(qt_app, lambda: editor.thread is None)
+    imported = owner.viewer.layers[-1]
+    editor.source.setCurrentIndex(editor.source.findData(layer_identity(imported)))
+
+    assert label_choices(editor) == ["2", "300", str(large_id)]
+    assert editor.labels.text() == "All labels (3)"
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    np.testing.assert_array_equal(editor._draft_layer().data, data)
+
+    editor.labels.items.item(0).setCheckState(Qt.Unchecked)
+    assert not editor.create.isEnabled()
+    assert editor._labels() == (300, large_id)
+    editor.find_objects()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert editor.objects.rowCount() == 2, editor.status.text()
+    assert {editor.objects.item(row, 1).text() for row in range(2)} == {
+        "300",
+        str(large_id),
+    }
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    np.testing.assert_array_equal(
+        editor._draft_layer().data, np.isin(data, [300, large_id])
+    )
+    np.testing.assert_array_equal(imported.data, data)
+
+
+def test_label_choices_follow_source_edits_without_losing_subset(
+    editor, owner, qt_app, tmp_path
+):
+    source = add_source(owner, tmp_path)
+    source.data[0, 0, 0] = 300
+    source.events.data()
+    editor.refresh_sources()
+    editor.labels.set_selection(["300"], emit=True)
+    source.name = "Renamed mask"
+    assert editor.labels.selection() == ("300",)
+
+    source.data[0, 0, 1] = 11
+    source.events.data()
+    qt_app.processEvents()
+    assert label_choices(editor) == ["7", "11", "300"]
+    assert editor._labels() == (300,)
+
+    editor.labels.select_all_action.trigger()
+    source.data[0, 0, 2] = 99
+    source.events.data()
+    qt_app.processEvents()
+    assert label_choices(editor) == ["7", "11", "99", "300"]
+    assert editor._labels() is None
+
+    editor.labels.set_selection(["300"], emit=True)
+    source.data[0, 0, 0] = 0
+    source.events.data()
+    qt_app.processEvents()
+    assert label_choices(editor) == ["7", "11", "99"]
+    assert editor.labels.selection() == ()
+    editor.preview_copy()
+    assert editor.thread is None
+    assert "Select at least one label value" in editor.status.text()
+
+
+def test_label_dropdown_stays_open_for_multiple_checks(editor, owner, qt_app, tmp_path):
+    from qtpy.QtCore import QPoint
+    from qtpy.QtTest import QTest
+
+    source = add_source(owner, tmp_path)
+    source.data[0, 0, :2] = [1, 300]
+    source.events.data()
+    editor.refresh_sources()
+    editor.show()
+    menu = editor.labels.menu()
+    menu.popup(editor.labels.mapToGlobal(editor.labels.rect().bottomLeft()))
+    qt_app.processEvents()
+    try:
+        for row in (0, 1):
+            items = editor.labels.items
+            rect = items.visualItemRect(items.item(row))
+            QTest.mouseClick(
+                items.viewport(), Qt.LeftButton, pos=QPoint(10, rect.center().y())
+            )
+            qt_app.processEvents()
+            assert menu.isVisible()
+        assert editor._labels() == (300,)
+    finally:
+        menu.hide()
+        editor.hide()
+
+
+def test_label_choices_reset_for_another_source_and_empty_masks(
+    editor, owner, qt_app, tmp_path
+):
+    source = add_source(owner, tmp_path)
+    source.data[0, 0, 0] = 300
+    source.events.data()
+    editor.refresh_sources()
+    editor.labels.set_selection(["300"], emit=True)
+    binary = owner.viewer.add_labels(
+        np.ones_like(source.data), name="Binary", metadata={"mask_source": True}
+    )
+    editor.source.setCurrentIndex(editor.source.findData(layer_identity(binary)))
+    assert label_choices(editor) == ["1"]
+    assert editor.labels.selection() == ("1",)
+    editor.labels.clear_action.trigger()
+    editor.preview_copy()
+    assert editor.thread is None
+    assert "Select at least one label value" in editor.status.text()
+    editor.labels.select_all_action.trigger()
+    assert editor._labels() is None
+
+    binary.data[:] = 0
+    binary.events.data()
+    qt_app.processEvents()
+    assert label_choices(editor) == []
+    assert editor.labels.text() == "No nonzero labels"
+    assert not editor.labels.isEnabled()
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert not np.any(editor._draft_layer().data)
+    owner.viewer.layers.clear()
+    assert editor.labels.text() == "No mask selected"
+
+
+def test_combination_label_choices_union_selected_inputs(
+    editor, owner, qt_app, tmp_path
+):
+    first = add_source(owner, tmp_path)
+    data = np.zeros_like(first.data)
+    data[0, 0, 0] = 300
+    second = owner.viewer.add_labels(
+        data,
+        name="Second",
+        metadata={"mask_source": True, "atlas_name": owner._atlas.atlas_name},
+    )
+    editor.tabs.setCurrentWidget(editor.combine_tab)
+    assert not editor.labels.isEnabled()
+    for index in range(editor.combine_sources.count()):
+        editor.combine_sources.item(index).setSelected(True)
+    assert label_choices(editor) == ["7", "300"]
+    editor.labels.set_selection(["300"], emit=True)
+    editor.preview_combination("union")
+    _wait(qt_app, lambda: editor.thread is None)
+    assert editor._pending, editor.status.text()
+    np.testing.assert_array_equal(editor._draft_layer().data, second.data > 0)
+
+    editor.labels.search.setText("30")
+    assert editor.labels.items.item(0).isHidden()
+    assert not editor.labels.items.item(1).isHidden()
+    editor.tabs.setCurrentIndex(0)
+    assert label_choices(editor) == ["7"]
+    assert editor.labels.search.text() == ""
+    assert editor._labels() is None
+
+
+def test_scalar_mask_keeps_all_positive_foreground(editor, owner, qt_app, tmp_path):
+    source = add_source(owner, tmp_path)
+    owner.viewer.layers.clear()
+    data = source.data.astype(np.float32)
+    data[0, 0, 0], data[0, 0, 1] = 0.5, -1
+    owner.viewer.add_image(data, name="Scalar mask", metadata={"mask_source": True})
+    assert editor.labels.text() == "All positive voxels"
+    assert not editor.labels.isEnabled()
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    np.testing.assert_array_equal(editor._draft_layer().data, data > 0)
+
+
+@pytest.mark.parametrize("palette", ["cyclic", "direct"])
+def test_label_color_changes_only_appearance_and_survives_reopen(
+    editor, owner, qt_app, tmp_path, monkeypatch, palette
+):
+    from napari.utils import DirectLabelColormap
+    from qtpy.QtGui import QColor
+    from qtpy.QtWidgets import QColorDialog
+
+    from tests.test_project_layer_rebuild import reopen_without_close_checkpoint
+
+    source = add_source(owner, tmp_path)
+    source.data = source.data.astype(np.uint64)
+    large_id = 2**60 + 7
+    source.data[0, 0, 0] = large_id
+    source.events.data()
+    before = source.data.copy()
+    source_palette = deepcopy(source.colormap)
+    editor.refresh_sources()
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    draft = editor._draft_layer()
+    if palette == "direct":
+        draft.colormap = DirectLabelColormap(
+            color_dict={
+                None: "transparent",
+                0: "transparent",
+                7: "blue",
+                large_id: "yellow",
+            }
+        )
+    original = deepcopy(draft.colormap)
+    draft.selected_label = 7
+    draft.show_selected_label = True
+    chosen = QColor.fromRgbF(0.2, 0.8, 0.4, 0.75)
+    dialogs = []
+
+    def choose(initial, _parent, title, _options):
+        np.testing.assert_allclose(initial.getRgbF(), original.map(7), atol=2e-5)
+        dialogs.append(title)
+        return chosen
+
+    monkeypatch.setattr(QColorDialog, "getColor", choose)
+    assert editor.set_color_button.isEnabled()
+    editor.set_color_button.click()
+    assert len(dialogs) == 1 and "label 7" in dialogs[0]
+    assert draft.show_selected_label and draft.colormap.use_selection
+    assert draft.colormap.selection == 7
+    draft.show_selected_label = False
+    np.testing.assert_allclose(draft.colormap.map(7), chosen.getRgbF(), atol=2e-5)
+    np.testing.assert_allclose(draft.colormap.map(large_id), original.map(large_id))
+    assert draft.colormap.map(0)[3] == 0
+    assert draft.colormap.map(12345)[3] > 0
+    np.testing.assert_array_equal(draft.data, before)
+    np.testing.assert_array_equal(source.data, before)
+    np.testing.assert_allclose(source.colormap.map(7), source_palette.map(7))
+
+    editor.commit_outputs()
+    _wait(qt_app, lambda: editor.thread is None)
+    saved = owner.viewer.layers[-1]
+    identity = layer_identity(saved)
+    assert not editor.set_color_button.isEnabled()
+    np.testing.assert_allclose(saved.colormap.map(7), chosen.getRgbF(), atol=2e-5)
+    np.testing.assert_allclose(saved.colormap.map(large_id), original.map(large_id))
+    np.testing.assert_array_equal(saved.data, before)
+    reopen_without_close_checkpoint(owner, owner._workflow.store.folder, qt_app)
+    restored = next(
+        layer for layer in owner.viewer.layers if layer_identity(layer) == identity
+    )
+    np.testing.assert_allclose(restored.colormap.map(7), chosen.getRgbF(), atol=2e-5)
+    np.testing.assert_allclose(restored.colormap.map(large_id), original.map(large_id))
+    assert restored.colormap.map(0)[3] == 0
+    np.testing.assert_array_equal(restored.data, before)
+    editor.source.setCurrentIndex(editor.source.findData(identity))
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    np.testing.assert_allclose(
+        editor._draft_layer().colormap.map(7), chosen.getRgbF(), atol=2e-5
+    )
+
+
+def test_color_dialog_cancellation_and_background_leave_preview_unchanged(
+    editor, owner, qt_app, tmp_path, monkeypatch
+):
+    from qtpy.QtGui import QColor
+    from qtpy.QtWidgets import QColorDialog
+
+    assert not editor.set_color_button.isEnabled()
+    add_source(owner, tmp_path)
+    editor.refresh_sources()
+    editor.preview_copy()
+    _wait(qt_app, lambda: editor.thread is None)
+    draft = editor._draft_layer()
+    assert draft.selected_label == 7
+    draft.selected_label = 0
+    assert not editor.set_color_button.isEnabled()
+    draft.selected_label = 7
+    editor.preview_viewer.layers.selection.active = editor.preview_viewer.layers[0]
+    assert not editor.set_color_button.isEnabled()
+    editor.preview_viewer.layers.selection.active = draft
+    assert editor.set_color_button.isEnabled()
+    palette = draft.colormap
+    revision = draft.metadata["mask_editor_revision"]
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor())
+    editor.set_color_button.click()
+    assert draft.colormap is palette
+    assert draft.metadata["mask_editor_revision"] == revision
+    editor.discard_all()
+    assert not editor.set_color_button.isEnabled()
+
+
+@pytest.mark.parametrize("height", [600, 760])
+def test_editor_navigation_and_save_stay_visible_at_normal_window_sizes(
+    editor, owner, qt_app, tmp_path, height
+):
+    from qtpy.QtCore import QPoint, QRect
+    from qtpy.QtWidgets import QScrollArea
+
+    add_source(owner, tmp_path)
+    editor.resize(460, height)
+    editor.show()
+    qt_app.processEvents()
+    assert editor.height() <= height
+    assert editor.width() <= 460
+    assert editor.source_section.is_expanded()
+    assert not editor.advanced_section.is_expanded()
+    assert not editor.region_section.is_expanded()
+    assert [editor.tool_selector.itemText(i) for i in range(5)] == [
+        "Objects",
+        "Morphology",
+        "Combine Masks",
+        "Allen Regions",
+        "Import",
+    ]
+    for index in range(5):
+        editor.tool_selector.setCurrentIndex(index)
+        qt_app.processEvents()
+        assert editor.tabs.currentIndex() == index
+        scroll = editor.tabs.currentWidget().findChild(QScrollArea)
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        qt_app.processEvents()
+        for widget in (
+            editor.source,
+            editor.labels,
+            editor.set_color_button,
+            editor.tool_selector,
+            editor.create,
+            editor.discard_all_button,
+        ):
+            bounds = QRect(widget.mapTo(editor, QPoint()), widget.size())
+            assert widget.isVisible() and editor.rect().contains(bounds)
+    expanded_height = editor.tabs.height()
+    editor.source_section.set_expanded(False)
+    _wait(qt_app, lambda: editor.tabs.height() > expanded_height)
+    editor.advanced_section.set_expanded(True)
+    qt_app.processEvents()
+    assert editor.memory_budget.isVisible()
+    assert editor.tool_selector.isVisible() and editor.create.isVisible()
+    editor.hide()
 
 
 def test_rename_selection_and_duplicate_uuid_preserve_original_identity(
@@ -699,7 +1318,7 @@ def test_invalidated_preview_is_preserved_and_cannot_be_saved(
     draft.paint((0, 0, 0), 9)
     edited = draft.data.copy()
     if change == "labels":
-        editor.labels.setText("7")
+        editor.labels.clear_action.trigger()
     elif change == "source":
         source.data[1, 1, 1] = 0
         source.events.data()
@@ -837,7 +1456,7 @@ def test_selected_overlap_matches_recorded_table_settings(
     assert output.metadata["mask_parameters"]["hemisphere"] == hemisphere
 
 
-@pytest.mark.parametrize("change", ["data", "transform"])
+@pytest.mark.parametrize("change", ["data", "transform", "colormap"])
 def test_preview_change_during_save_discards_result(
     editor, owner, qt_app, tmp_path, monkeypatch, change
 ):
@@ -861,6 +1480,10 @@ def test_preview_change_during_save_discards_result(
     _wait(qt_app, started.is_set)
     if change == "transform":
         draft.translate = (3, 0, 0)
+    elif change == "colormap":
+        from napari_neuron_navigator.mask_layers import mask_colormap
+
+        draft.colormap = mask_colormap((1.0, 0.0, 0.0, 1.0))
     else:
         draft.data[0, 0, 0] = 2
         draft.events.data()

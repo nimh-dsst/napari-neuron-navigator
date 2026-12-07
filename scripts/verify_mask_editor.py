@@ -16,9 +16,85 @@ import traceback
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+
+
+def verify_editor_layout(editor, output_dir):
+    """Check pinned navigation/actions while each tool's contents can scroll."""
+    from qtpy.QtCore import QPoint, QRect
+    from qtpy.QtWidgets import QApplication, QScrollArea
+
+    app = QApplication.instance()
+    editor.window().resize(1250, 760)
+    app.processEvents()
+    assert editor.height() >= editor._dock.height() * 0.9
+    assert editor.width() <= 480
+    assert editor.source_section.is_expanded()
+    assert not editor.advanced_section.is_expanded()
+    assert not editor.region_section.is_expanded()
+    for index in range(editor.tool_selector.count()):
+        editor.tool_selector.setCurrentIndex(index)
+        app.processEvents()
+        scroll = editor.tabs.currentWidget().findChild(QScrollArea)
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        app.processEvents()
+        for widget in (
+            editor.source,
+            editor.labels,
+            editor.set_color_button,
+            editor.tool_selector,
+            editor.create,
+            editor.discard_all_button,
+        ):
+            bounds = QRect(widget.mapTo(editor, QPoint()), widget.size())
+            assert widget.isVisible() and editor.rect().contains(bounds)
+        scroll.verticalScrollBar().setValue(0)
+        app.processEvents()
+        if index in (0, 3):
+            editor.grab().save(str(output_dir / f"mask-editor-controls-{index}.png"))
+    editor.tool_selector.setCurrentIndex(0)
+    return {"tool_menu_and_save_visible": True}
+
+
+def verify_editor_references(editor, output_dir, wait):
+    """Inspect atlas context without changing the editable mask or operands."""
+    from qtpy.QtWidgets import QApplication
+
+    editor.preview_copy()
+    wait(lambda: editor.thread is None)
+    draft = editor._draft_layer()
+    data = draft.data.copy()
+    refs = editor.references
+    editor.region_picker.set_selected_ids([12])
+    refs.region_selector.set_selected_ids([11])
+    refs.show_template.setChecked(True)
+    refs.show_segmentation.setChecked(True)
+    refs.show_meshes.setChecked(True)
+    refs.template_opacity.setValue(15)
+    refs.segmentation_opacity.setValue(15)
+    refs.mesh_opacity.setValue(15)
+    refs.apply_button.click()
+    wait(lambda: editor.thread is None)
+    assert len(refs.layers()) == 3, editor.status.text()
+    image, labels, mesh = refs.layers()
+    atlas = editor.owner._atlas
+    assert image.data is atlas.reference
+    np.testing.assert_array_equal(labels.data > 0, atlas.annotation == 11)
+    np.testing.assert_allclose(mesh.scale, 1 / np.asarray(atlas.resolution))
+    assert editor.preview_viewer.layers.selection.active is draft
+    np.testing.assert_array_equal(draft.data, data)
+    assert editor.create.isEnabled()
+    assert editor.region_picker.get_selected_ids(include_children=False) == [12]
+    editor.editor_tabs.setCurrentWidget(refs)
+    refs.pages.setCurrentIndex(1)
+    refs.region_selector._tree.expandAll()
+    QApplication.processEvents()
+    editor.grab().save(str(output_dir / "mask-editor-references-controls.png"))
+    editor.editor_tabs.setCurrentWidget(editor.mask_page)
+    return {"atlas_reference_layers": 3, "reference_region_selection_independent": True}
 
 
 def verify_fullscreen_close(owner, cycles):
@@ -149,7 +225,12 @@ def verify_fullscreen_close(owner, cycles):
         assert editor._pending[0].metadata["mask_operation"] == "Dilate"
         owner._open_mask_editor()
         editor.discard_all_button.click()
-        assert not editor.preview_viewer.layers
+        assert not editor._draft_layers()
+        assert all(
+            layer.metadata.get("mask_editor_reference")
+            for layer in editor.preview_viewer.layers
+        )
+        assert len(editor.references.layers()) == 3
         assert editor._pending is None
         assert list(owner.viewer.layers) == [layer for layer, _ in original]
         assert editor.window() is state["window"]
@@ -229,6 +310,7 @@ def main():
         args.output_dir.resolve() / "napari-settings.yaml"
     )
     import napari
+    from qtpy.QtGui import QColor
     from qtpy.QtWidgets import QApplication
 
     from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
@@ -306,6 +388,48 @@ def main():
             },
         )
         z, y, x = np.indices(shape)
+        owner._atlas.reference = (
+            1000
+            * np.exp(
+                -(((z - 20) / 15) ** 2 + ((y - 16) / 12) ** 2 + ((x - 18) / 15) ** 2)
+            )
+        ).astype(np.uint16)
+        owner._atlas.structures[11]["rgb_triplet"] = [255, 180, 0]
+        owner._atlas.structures[12]["rgb_triplet"] = [80, 140, 255]
+
+        def region_mesh(acronym):
+            bounds = (
+                (-0.5, 39.5),
+                (-0.5, 31.5),
+                (17.5, 35.5) if acronym == "L" else (-0.5, 17.5),
+            )
+            vertices = np.asarray(
+                [[a, b, c] for a in bounds[0] for b in bounds[1] for c in bounds[2]],
+                dtype=np.float32,
+            )
+            vertices *= np.asarray(owner._atlas.resolution, dtype=np.float32)
+            faces = np.asarray(
+                [
+                    [0, 1, 2],
+                    [1, 2, 3],
+                    [4, 5, 6],
+                    [5, 6, 7],
+                    [0, 1, 4],
+                    [1, 4, 5],
+                    [2, 3, 6],
+                    [3, 6, 7],
+                    [0, 2, 4],
+                    [2, 4, 6],
+                    [1, 3, 5],
+                    [3, 5, 7],
+                ],
+                dtype=np.int32,
+            )
+            return SimpleNamespace(
+                points=vertices, cells=[SimpleNamespace(type="triangle", data=faces)]
+            )
+
+        owner._atlas.mesh_from_structure = region_mesh
         mask = ((z - 20) / 10) ** 2 + ((y - 16) / 8) ** 2 + ((x - 9) / 6) ** 2 < 1
         mask |= ((z - 20) / 10) ** 2 + ((y - 16) / 8) ** 2 + ((x - 26) / 6) ** 2 < 1
         mask[20, 16, 9:27] = (
@@ -319,6 +443,11 @@ def main():
         owner._open_mask_editor()
         editor = owner._mask_editor
         assert editor is not None
+        wait(lambda: editor.thread is None and bool(editor.references.layers()))
+        assert editor.references.show_template.isChecked()
+        assert len(editor.references.layers()) == 1
+        layout_result = verify_editor_layout(editor, args.output_dir)
+        reference_result = verify_editor_references(editor, args.output_dir, wait)
         editor.find_objects()
         wait(lambda: editor.thread is None)
         assert editor.objects.rowCount() == 1, editor.status.text()
@@ -332,6 +461,7 @@ def main():
         np.testing.assert_array_equal(parts[0] + parts[1], mask)
         assert not np.any(parts[0] & parts[1])
         preview = editor.preview_viewer
+        preview.dims.ndisplay = 2
         preview.dims.set_point(0, 20)
         preview.reset_view()
         for _ in range(30):
@@ -353,6 +483,12 @@ def main():
             canvas_only=False,
             flash=False,
         )
+        pixels = preview.screenshot(canvas_only=True, flash=False).astype(float)
+        red, green, blue = (pixels[..., channel] for channel in range(3))
+        pink = (red > 80) & (blue > 60) & (red > 1.3 * green) & (blue > green)
+        cyan = (green > 40) & (blue > 50) & (green > 1.4 * red) & (blue > 1.4 * red)
+        assert np.count_nonzero(pink) > 50, "Reference volumes hide the pink mask"
+        assert np.count_nonzero(cyan) > 50, "Reference volumes hide the cyan mask"
         editor.calculate_overlap()
         wait(lambda: editor.thread is None)
         assert editor.overlap.rowCount() == 2, editor.status.text()
@@ -363,6 +499,16 @@ def main():
         draft.brush_size = 3
         draft.paint((20, 16, 18), 2)
         draft.translate = (2, 0, 0)
+        draft.selected_label = 2
+        chosen_color = QColor(46, 204, 113)
+        with patch(
+            "napari_neuron_navigator.widgets.mask_editor.QColorDialog.getColor",
+            return_value=chosen_color,
+        ):
+            editor.set_color_button.click()
+        np.testing.assert_allclose(
+            draft.colormap.map(2), chosen_color.getRgbF(), atol=2e-5
+        )
         assert draft.colormap.map(np.array([2], dtype=draft.data.dtype))[0, 3] > 0
         expected_count = int(np.count_nonzero(draft.data > 0))
         preview.dims.set_point(0, 22)
@@ -379,6 +525,9 @@ def main():
         wait(lambda: editor.thread is None)
         saved = main_viewer.layers[-1]
         assert np.any(saved.data == 2)
+        np.testing.assert_allclose(
+            saved.colormap.map(2), chosen_color.getRgbF(), atol=2e-5
+        )
         assert saved.colormap.map(np.array([2], dtype=saved.data.dtype))[0, 3] > 0
         assert saved.metadata["mask_foreground_voxels"] == expected_count
         assert not saved.metadata["mask_binary"]
@@ -411,7 +560,15 @@ def main():
             "saved_foreground_count": expected_count,
             "preview_translation_preserved": True,
             "direct_overlap_preview_voxels": direct_count,
+            "chosen_label_color_saved": True,
+            "template_visible_by_default": True,
+            "mask_colors_visible_with_references": True,
+            **layout_result,
+            **reference_result,
             "screenshots": [
+                "mask-editor-references-controls.png",
+                "mask-editor-controls-0.png",
+                "mask-editor-controls-3.png",
                 "mask-editor-slices.png",
                 "mask-editor-3d.png",
                 "mask-editor-edited-labels.png",
