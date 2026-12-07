@@ -76,7 +76,7 @@ from ..isocortex_layers import (
     isocortex_layer_hierarchy_from_atlas,
 )
 from ..logging_utils import configure_debug_logging, startup_timing
-from ..mask_layers import MaskRegistry, source_records
+from ..mask_layers import MaskRegistry, is_mask, source_records
 from ..mask_models import layer_identity, validate_native_mask
 from ..neuron_provenance import atlas_description, file_identity, json_value
 from ..neuron_table_ops import (
@@ -2390,7 +2390,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         )
 
     def _setup_tools_tab(self, parent: QWidget) -> None:
-        """Set up the blur-generation tools tab."""
+        """Set up heatmap sources and collapsible mask and heatmap tools."""
         parent_layout = QVBoxLayout(parent)
 
         self._tools_scroll_area = QScrollArea()
@@ -2402,7 +2402,6 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         layout = QVBoxLayout(self._tools_scroll_content)
         layout.setContentsMargins(0, 0, 0, 0)
-        self._add_mask_editor_button(layout)
 
         sources_group = QGroupBox("Heatmap Sources")
         sources_layout = QVBoxLayout(sources_group)
@@ -2439,8 +2438,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         sources_layout.addWidget(self._tools_hint_label)
         layout.addWidget(sources_group)
 
-        blur_group = QGroupBox("Blur Generation")
-        blur_layout = QVBoxLayout(blur_group)
+        blur_section = CollapsibleSection("Blur Generation", expanded=False)
+        blur_layout = blur_section.content_layout()
 
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("Create mode:"))
@@ -2473,7 +2472,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._create_blur_btn.clicked.connect(self._create_blurred_layers_from_heatmaps)
         blur_layout.addWidget(self._create_blur_btn)
 
-        layout.addWidget(blur_group)
+        layout.addWidget(blur_section)
 
         from .set_overlap import SetOverlapWidget
 
@@ -2484,8 +2483,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._neuron_table.state_changed.connect(self._set_overlap.refresh)
         layout.addWidget(self._set_overlap)
 
-        isolation_group = QGroupBox("Region Isolation")
-        isolation_layout = QVBoxLayout(isolation_group)
+        isolation_section = CollapsibleSection("Region Isolation", expanded=False)
+        isolation_layout = isolation_section.content_layout()
 
         isolation_mode_row = QHBoxLayout()
         isolation_mode_row.addWidget(QLabel("Create mode:"))
@@ -2517,11 +2516,28 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         )
         isolation_layout.addWidget(self._create_region_isolated_heatmap_btn)
 
-        layout.addWidget(isolation_group)
+        layout.addWidget(isolation_section)
 
         self._tools_status_label = QLabel("")
         self._tools_status_label.setWordWrap(True)
         layout.addWidget(self._tools_status_label)
+
+        mask_editor_section = CollapsibleSection("Mask Editor", expanded=False)
+        mask_editor_layout = mask_editor_section.content_layout()
+        mask_editor_layout.addWidget(QLabel("Masks in main window:"))
+        self._mask_editor_layer_list = QListWidget()
+        self._mask_editor_layer_list.setSelectionMode(QAbstractItemView.NoSelection)
+        self._mask_editor_layer_list.setMaximumHeight(140)
+        mask_editor_layout.addWidget(self._mask_editor_layer_list)
+        mask_editor_hint = QLabel(
+            "The Mask Editor opens in a separate window. Edit a copy of a mask "
+            "listed above, then click Create Mask(s) in the editor to import "
+            "the edited masks into the main window as new layers."
+        )
+        mask_editor_hint.setWordWrap(True)
+        mask_editor_layout.addWidget(mask_editor_hint)
+        self._add_mask_editor_button(mask_editor_layout)
+        layout.addWidget(mask_editor_section)
 
         layout.addStretch()
         self._update_mask_sigma_units_label()
@@ -5459,7 +5475,17 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._update_histogram_plot()
 
     def _refresh_mask_layer_options(self) -> None:
-        """Refresh Regions-tab mask layer options."""
+        """Refresh the Tools mask list and Regions mask layer options."""
+        editor_mask_list = getattr(self, "_mask_editor_layer_list", None)
+        if editor_mask_list is not None:
+            editor_mask_list.clear()
+            editor_mask_list.addItems(
+                [layer.name for layer in self._iter_viewer_layers() if is_mask(layer)]
+            )
+            if not editor_mask_list.count():
+                editor_mask_list.addItem("No masks available in the main window.")
+                editor_mask_list.item(0).setFlags(Qt.NoItemFlags)
+
         if not hasattr(self, "_mask_layer_selector"):
             return
 

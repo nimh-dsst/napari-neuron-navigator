@@ -4014,9 +4014,19 @@ splits bilateral objects connected across the midline.
 
 **Steps and expected results**
 
-1. **Action:** Click **Open Mask Editor...** in Tools, Histogram, or Regions.
+1. **Action:** At the bottom of **Tools**, expand **Mask Editor**. Inspect
+   **Masks in main window:** and the explanation below it, then click **Open
+   Mask Editor...**. The button is also available in Histogram and Regions.
+   Collapse and expand **Mask Editor**, **Blur Generation**, **Neuron Set
+   Overlap**, and **Region Isolation**.
    **Expected:** A separate napari window opens with source selection, slice/3D
    rendering, and editor controls. Clicking again raises the same window.
+   The four Tools subsections start collapsed and toggle independently;
+   **Heatmap Sources** stays visible without a collapse control.
+   The mask list matches the editor's available sources and updates when masks
+   are added, renamed, or removed. With no masks, it reads **No masks available
+   in the main window.** The explanation says the editor opens in a separate
+   window and **Create Mask(s)** imports edited masks as new main-window layers.
 2. **Action:** Select **Source mask**, optionally enter positive **Label IDs**,
    and click **Preview Editable Copy**. Paint/erase using napari's Labels tools,
    enter an output name, then click **Create Mask(s)**.
@@ -4086,6 +4096,8 @@ splits bilateral objects connected across the midline.
   results, rollback, and persistence. An automated visible desktop script is
   supplied separately; the complete human workflow has not been exercised.
   Label/transform regression steps were added on 2026-12-07.
+  Tools subsection layout checks were added on 2026-12-07; human verification
+  of that layout is **Not run**.
   **Fullscreen dismissal failed on 2026-12-07 (user report):** Closing the mask
   editor while it is in macOS Full Screen leaves a frozen image/ghost window;
   Python keeps running. This is distinct from the Python crash seen during

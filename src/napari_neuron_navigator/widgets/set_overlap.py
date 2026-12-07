@@ -4,21 +4,20 @@ from __future__ import annotations
 
 from qtpy.QtWidgets import (
     QComboBox,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
-    QVBoxLayout,
 )
 
 from ..analysis.set_overlap import build_set_intersection_mask, compare_set_regions
 from ..neuron_sets import membership_overlap
+from .collapsible_section import CollapsibleSection
 
 
-class SetOverlapWidget(QGroupBox):
+class SetOverlapWidget(CollapsibleSection):
     def __init__(
         self,
         table,
@@ -28,13 +27,13 @@ class SetOverlapWidget(QGroupBox):
         *,
         intersection_mask_creator=None,
     ):
-        super().__init__("Neuron Set Overlap", parent)
+        super().__init__("Neuron Set Overlap", expanded=False, parent=parent)
         self.table = table
         self.layers_provider = layers_provider
         self.atlas_name_provider = atlas_name_provider
         self.intersection_mask_creator = intersection_mask_creator
         self._signature = None
-        layout = QVBoxLayout(self)
+        layout = self.content_layout()
         hint = QLabel(
             "Compare live set membership and spatial regions. Create each set's "
             "heatmap in Data → Sets, blur it in Tools, then use "
