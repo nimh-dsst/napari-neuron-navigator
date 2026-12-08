@@ -76,6 +76,16 @@ logger = logging.getLogger(__name__)
 _IS_MACOS = sys.platform == "darwin"
 
 
+class _ObjectTableItem(QTableWidgetItem):
+    """Sort numeric values without parsing or rounding their display text."""
+
+    def __lt__(self, other):
+        left, right = self.data(Qt.UserRole), other.data(Qt.UserRole)
+        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+            return left < right
+        return super().__lt__(other)
+
+
 class MaskOperationWorker(QObject):
     finished = Signal(object)
     error = Signal(str)
@@ -220,6 +230,8 @@ class MaskEditorWidget(QWidget):
         self.objects.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.objects.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.objects.setMinimumHeight(80)
+        self.objects.sortByColumn(0, Qt.AscendingOrder)
+        self.objects.setSortingEnabled(True)
         object_layout.addWidget(self.objects)
         self._button("Preview Selected Objects", self.preview_objects, object_layout)
         self.reference = QComboBox()
@@ -1041,18 +1053,27 @@ class MaskEditorWidget(QWidget):
                     components, name="3D objects", affine=np.asarray(grid.viewer_affine)
                 )
                 layer.editable = False
-                self.objects.setRowCount(len(objects))
-                volume = grid.voxel_volume_um3
-                for row, obj in enumerate(objects):
-                    for col, value in enumerate(
-                        (
-                            obj.component_id,
-                            obj.source_label or "Binary",
-                            obj.voxels,
-                            f"{obj.voxels * volume:g}" if volume else "Uncalibrated",
-                        )
-                    ):
-                        self.objects.setItem(row, col, QTableWidgetItem(str(value)))
+                sorting = self.objects.isSortingEnabled()
+                self.objects.setSortingEnabled(False)
+                try:
+                    self.objects.clearContents()
+                    self.objects.setRowCount(len(objects))
+                    volume = grid.voxel_volume_um3
+                    for row, obj in enumerate(objects):
+                        for col, value in enumerate(
+                            (
+                                obj.component_id,
+                                obj.source_label or "Binary",
+                                obj.voxels,
+                                obj.voxels * volume if volume else "Uncalibrated",
+                            )
+                        ):
+                            text = f"{value:g}" if col == 3 and volume else str(value)
+                            item = _ObjectTableItem(text)
+                            item.setData(Qt.UserRole, value)
+                            self.objects.setItem(row, col, item)
+                finally:
+                    self.objects.setSortingEnabled(sorting)
                 self.status.setText(
                     f"Found {len(objects):,} 3D objects. Select rows, then Preview Selected Objects."
                 )
@@ -1073,7 +1094,10 @@ class MaskEditorWidget(QWidget):
             )
             if not rows:
                 raise ValueError("Select at least one object row.")
-            selected = [objects[row] for row in rows]
+            by_id = {obj.component_id: obj for obj in objects}
+            selected = [
+                by_id[self.objects.item(row, 0).data(Qt.UserRole)] for row in rows
+            ]
 
             def task(cancel, progress):
                 outputs = []

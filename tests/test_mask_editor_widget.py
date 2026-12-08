@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from qtpy.QtCore import Qt
+from qtpy.QtCore import QItemSelectionModel, Qt
 
 from napari_neuron_navigator.mask_layers import PreparedMask, publish_masks
 from napari_neuron_navigator.mask_models import MaskGrid, layer_affine, layer_identity
@@ -826,6 +826,96 @@ def test_objects_preview_and_persistent_split(editor, owner, qt_app, tmp_path):
     assert len(owner.viewer.layers) == 3, editor.status.text()
     restored = [layer for layer in owner.viewer.layers if layer is not source]
     assert sum(np.count_nonzero(layer.data) for layer in restored) == 9
+
+
+def test_object_table_sorts_values_and_previews_selected_components(
+    editor, owner, qt_app, tmp_path
+):
+    source = add_source(owner, tmp_path)
+    labels = [2, 10, 30, 40, 50, 60, 70, 80, 90, 100, 2**60 + 6, 2**60 + 7]
+    counts = [2, 10, 3, 12, 4, 11, 5, 1, 6, 9, 7, 8]
+    data = np.zeros(source.data.shape, dtype=np.uint64)
+    for plane, (label, count) in enumerate(zip(labels, counts)):
+        data[plane].flat[:count] = label
+    source.data = data
+    editor.refresh_sources()
+    editor.find_objects()
+    _wait(qt_app, lambda: editor.thread is None)
+    table = editor.objects
+    assert table.rowCount() == len(labels), editor.status.text()
+    assert table.isSortingEnabled()
+    expected = [
+        (index + 1, label, count, count * 1000)
+        for index, (label, count) in enumerate(zip(labels, counts))
+    ]
+
+    def displayed_rows():
+        return [
+            tuple(int(table.item(row, col).text()) for col in range(3))
+            + (float(table.item(row, 3).text()),)
+            for row in range(table.rowCount())
+        ]
+
+    assert displayed_rows() == expected
+    for column in range(table.columnCount()):
+        for order in (Qt.AscendingOrder, Qt.DescendingOrder):
+            table.sortByColumn(column, order)
+            assert displayed_rows() == sorted(
+                expected,
+                key=lambda row: row[column],
+                reverse=order == Qt.DescendingOrder,
+            )
+
+    # Repopulating an already sorted table must keep complete rows together.
+    editor.find_objects()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert table.horizontalHeader().sortIndicatorSection() == 3
+    assert table.horizontalHeader().sortIndicatorOrder() == Qt.DescendingOrder
+    assert displayed_rows() == sorted(expected, key=lambda row: row[3], reverse=True)
+
+    selected_ids = {int(table.item(row, 0).text()) for row in (0, 3)}
+    for row in (0, 3):
+        table.selectionModel().select(
+            table.model().index(row, 0),
+            QItemSelectionModel.Select | QItemSelectionModel.Rows,
+        )
+    table.sortByColumn(1, Qt.AscendingOrder)
+    components = editor._detection[0].copy()
+    editor.preview_objects()
+    _wait(qt_app, lambda: editor.thread is None)
+    assert editor._pending, editor.status.text()
+    assert {
+        output.metadata["mask_parameters"]["component_id"]
+        for output in editor._pending
+    } == selected_ids
+    for output in editor._pending:
+        component_id = output.metadata["mask_parameters"]["component_id"]
+        np.testing.assert_array_equal(output.data, components == component_id)
+        assert output.metadata["mask_foreground_voxels"] == counts[component_id - 1]
+    np.testing.assert_array_equal(source.data, data)
+
+
+def test_object_table_sorts_binary_uncalibrated_results(
+    editor, owner, qt_app, tmp_path
+):
+    source = add_source(owner, tmp_path)
+    source.metadata.pop("atlas_name")
+    source.data[8, 5, 5] = 7
+    source.events.data()
+    editor.refresh_sources()
+    editor.merge_labels.setChecked(True)
+    editor.find_objects()
+    _wait(qt_app, lambda: editor.thread is None)
+    table = editor.objects
+    assert table.rowCount() == 2, editor.status.text()
+    for column in range(table.columnCount()):
+        for order in (Qt.AscendingOrder, Qt.DescendingOrder):
+            table.sortByColumn(column, order)
+            for row in range(table.rowCount()):
+                assert table.item(row, 1).text() == "Binary"
+                assert table.item(row, 3).text() == "Uncalibrated"
+    table.sortByColumn(2, Qt.AscendingOrder)
+    assert [table.item(row, 2).text() for row in range(2)] == ["1", "8"]
 
 
 def test_histogram_background_creation_keeps_both_thresholds_and_pinned_inputs(
