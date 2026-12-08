@@ -2816,6 +2816,92 @@ class SomaClusterWorker(QObject):
             self.error.emit(str(e))
 
 
+class VoxelOverlapWorker(QObject):
+    """Build both native-grid overlap heatmaps using CCF correlation filters."""
+
+    progress = Signal(str, int, int)
+    finished = Signal(object)
+    error = Signal(str)
+
+    def __init__(
+        self,
+        parquet_path: str,
+        atlas: BrainGlobeAtlas,
+        *,
+        file_ids: list[str] | None = None,
+        minimum_neurons: int = 2,
+        region_filter: ClusterRegionFilter | None = None,
+        region_selection: ClusterRegionSelection | None = None,
+        dilation_fraction: float = 0.0,
+        voxel_node_filter: VoxelNodeFilter | None = None,
+        use_corrected_pearson: bool = True,
+        correlation_eligible_file_ids: tuple[str, ...] | None = None,
+        correlation_run: dict | None = None,
+    ):
+        super().__init__()
+        self._parquet_path = parquet_path
+        self._atlas = atlas
+        self._file_ids = None if file_ids is None else list(file_ids)
+        self._minimum_neurons = minimum_neurons
+        self._region_filter = region_filter
+        self._region_selection = region_selection
+        self._dilation_fraction = dilation_fraction
+        self._voxel_node_filter = voxel_node_filter
+        self._use_corrected_pearson = bool(use_corrected_pearson)
+        self._correlation_eligible_file_ids = correlation_eligible_file_ids
+        self._correlation_run = correlation_run
+
+    def run(self) -> None:
+        try:
+            import duckdb
+
+            from .analysis.region_filter import prepare_cluster_region_filter
+            from .analysis.voxel_filter import prepare_voxel_node_filter
+            from .analysis.voxel_overlap import build_voxel_overlap_volumes
+            from .neuron_provenance import json_value
+
+            self.progress.emit("Preparing correlation filters...", 1, 3)
+            prepared_region = prepare_cluster_region_filter(self._atlas, self._region_filter)
+            voxel_id_map = None
+            if self._region_filter is None and self._region_selection is not None:
+                from .analysis.mask import get_expanded_region_voxel_ids_for_regions
+
+                voxel_id_map = get_expanded_region_voxel_ids_for_regions(
+                    self._atlas, self._region_selection.selected_region_acronyms,
+                    self._dilation_fraction,
+                )
+            with duckdb.connect() as conn:
+                prepared_voxel = None
+                if self._voxel_node_filter is not None:
+                    source = str(self._parquet_path).replace("\\", "/").replace("'", "''")
+                    prepared_voxel = prepare_voxel_node_filter(
+                        conn, f"read_parquet('{source}')", self._voxel_node_filter,
+                        file_ids=self._file_ids,
+                    )
+                self.progress.emit("Counting shared voxels...", 2, 3)
+                result = build_voxel_overlap_volumes(
+                    conn, self._parquet_path, self._atlas,
+                    file_ids=self._file_ids, minimum_neurons=self._minimum_neurons,
+                    voxel_id_map=voxel_id_map, prepared_region_filter=prepared_region,
+                    voxel_node_filter=self._voxel_node_filter,
+                    prepared_voxel_filter=prepared_voxel,
+                    use_corrected_pearson=self._use_corrected_pearson,
+                    correlation_eligible_file_ids=self._correlation_eligible_file_ids,
+                )
+            result.metadata.update({
+                "region_filter": json_value(self._region_filter),
+                "region_selection": json_value(self._region_selection),
+                "dilation_fraction": self._dilation_fraction,
+                "source_parquet": str(self._parquet_path),
+                "correlation_run": self._correlation_run,
+            })
+            self.progress.emit("Done", 3, 3)
+            self.finished.emit(result)
+        except Exception as error:
+            logger.exception("Voxel overlap heatmaps failed")
+            self.error.emit(str(error))
+
+
 class HeatmapWorker(QObject):
     """Build a node-count heatmap volume in the background.
 

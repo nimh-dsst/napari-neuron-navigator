@@ -2433,6 +2433,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         gamma_btn_row.addWidget(self._reset_heatmap_gamma_btn)
         sources_layout.addLayout(gamma_btn_row)
 
+        self._threshold_heatmaps_btn = QPushButton("Create Masks from Selected Heatmaps...")
+        self._threshold_heatmaps_btn.setToolTip(
+            "Open Histogram mask creation with these heatmaps selected. "
+            "Use Lower bound 1 without blurring to keep all overlap voxels."
+        )
+        self._threshold_heatmaps_btn.clicked.connect(self._open_heatmap_mask_creation)
+        sources_layout.addWidget(self._threshold_heatmaps_btn)
+
         self._tools_hint_label = QLabel("")
         self._tools_hint_label.setWordWrap(True)
         sources_layout.addWidget(self._tools_hint_label)
@@ -5797,6 +5805,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._reset_heatmap_gamma_btn.setEnabled(ready)
         if hasattr(self, "_create_blur_btn"):
             self._create_blur_btn.setEnabled(ready)
+        if hasattr(self, "_threshold_heatmaps_btn"):
+            self._threshold_heatmaps_btn.setEnabled(ready)
         if hasattr(self, "_create_region_isolated_heatmap_btn"):
             has_regions = bool(self._selected_region_isolation_region_ids())
             self._create_region_isolated_heatmap_btn.setEnabled(ready and has_regions)
@@ -6198,6 +6208,17 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 f"{count} mask layers selected for querying."
             )
         self._update_mask_query_summary()
+
+    def _open_heatmap_mask_creation(self) -> None:
+        """Carry the Tools selection into the existing histogram mask controls."""
+        layers = self._selected_heatmap_layers()
+        if not layers:
+            self._tools_status_label.setText("Select at least one eligible heatmap layer.")
+            return
+        self._refresh_histogram_layer_list()
+        self._select_histogram_layer_names([layer.name for layer in layers])
+        self._histogram_mask_section.set_expanded(True)
+        self._tabs.setCurrentWidget(self._histogram_mask_section.parentWidget())
 
     def _create_blurred_layers_from_heatmaps(self) -> None:
         """Create blurred image layers from the selected heatmaps."""

@@ -62,6 +62,7 @@ Unless a use case says otherwise:
 | [UC-026](#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns) | Search single/multiple Tags, delete Tags, and color annotated neurons while retaining the cohort | Not run |
 | [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, recall and rebuild them, and compare spatial regions | Not run |
 | [UC-033](#uc-033-display-atlas-references-while-editing-masks) | Display an atlas background, selected region segmentation, and meshes in the Mask Editor | Not run |
+| [UC-034](#uc-034-view-voxel-overlap-and-convert-it-to-masks) | View total node counts and distinct neuron coverage in shared atlas voxels, then threshold either heatmap into a mask | Not run |
 
 ### UC-001: Download an Allen Mouse Atlas
 
@@ -4330,6 +4331,140 @@ intersection, union, and overlap operations.
 - Date recorded: **2026-12-07**
 - Notes: Synthetic Qt and desktop rendering checks are separate from human
   verification of this workflow on the chosen atlas and biological mask.
+
+### UC-034: View Voxel Overlap and Convert It to Masks
+
+**Capability**
+
+Show where the node-count heatmaps of a chosen cohort share voxels, at the
+loaded atlas's native resolution. **Voxel Overlap Heatmaps** creates two 3D
+images: total node counts in shared voxels (`hot`) and the number of distinct
+neurons represented in each shared voxel (`viridis`). A neuron counts once
+toward coverage even when many of its nodes occupy that voxel. All other
+voxels are zero. **Minimum neurons per voxel** defaults to 2; setting it to the
+cohort size shows the intersection of the entire cohort.
+
+This visualizes shared support of the CCFv3 voxel-count vectors. Pearson
+correlation uses the union of occupied voxels after filtering, with zero counts
+where a neuron is absent; it does not restrict the entire calculation to the
+intersection. The overlap views do not change that policy or run clustering.
+
+**Use active voxel-correlation exclusions** is enabled by default. When a
+matching CCFv3 voxel-correlation assignment is active, overlap reuses its saved
+region rules (including dilation), node filters, Pearson policy, and participating
+neurons. Editing the live Clustering controls does not remove the completed
+run's exclusions. The selected input scope can show a subset of that run;
+neurons outside it contribute no nodes or coverage. With **Whole Parquet**,
+this option uses the recorded run's input cohort. The **Exclusions** label
+names the source run. Clearing the checkbox previews current settings; those
+are also used when no matching voxel run is active.
+
+In corrected Pearson mode, zero-variance neurons contribute neither node
+counts nor coverage. Legacy mode retains them, matching its correlation policy.
+For a subset of a completed run, the run's recorded eligibility remains in
+effect, so shrinking the displayed cohort does not reclassify its neurons.
+
+**Prerequisites**
+
+- Start a project, load a neuron Parquet, and load its matching atlas. For a
+  biological check, use `allen_mouse_25um` and
+  `isocortex_total_right_brainglobe_flatmap.parquet`, then populate the Data
+  table with a small cohort and record the selected `file_id` values.
+- Use at least two neurons with known shared voxels and retain a neuron with
+  no shared voxels as a control. Keep neuron identities separate by `file_id`,
+  including any neurons whose display `neuron_id` values match.
+- For an exact numerical check, prepare a Parquet with the usual node and
+  region columns and this count pattern on a 25 μm grid. Coordinates below
+  are SWC `(x, y, z)` in microns; all listed rows may use type 0. Put the three
+  files in the Data table. Use distinct `file_id` values `a/shared`, `b/shared`,
+  and `c/shared`, with the same display `neuron_id` (`shared`) and distinct
+  subjects. Repeated node IDs across files are allowed.
+
+  | Coordinate | a/shared rows | b/shared rows | c/shared rows |
+  |---|---:|---:|---:|
+  | `(31.25, 56.25, 81.25)` | 3 | 2 | 1 |
+  | `(6.25, 31.25, 56.25)` | 1 | 4 | 0 |
+  | `(6.25, 6.25, 31.25)` | 0 | 0 | 7 |
+
+**Steps and expected results**
+
+1. **Action:** In **Analysis → Clustering**, choose **CCFv3 Coordinates**,
+   **Voxel Correlation**, and **Input neurons → Selected Rows**. Select the
+   cohort's rows in **Data**, leave its **Region Filters** empty and
+   **Voxel Node Filters** off, and leave **Clustering name** blank.
+   **Expected:** **Build Overlap Heatmaps** is available without a clustering
+   run or name. With no atlas or Parquet it is disabled. With fewer than two
+   selected rows, building reports that at least two neurons are required.
+2. **Action:** In **Voxel Overlap Heatmaps**, leave **Minimum neurons per
+   voxel** at 2 and click **Build Overlap Heatmaps**.
+   **Expected:** Two images appear: **Voxel Overlap Total Node Counts (≥2
+   neurons)** and **Voxel Overlap Neuron Counts (≥2 neurons)**. Progress
+   reports the shared-voxel count and the number of input neurons that have
+   nodes after filtering on the atlas grid, including the excluded count.
+   For the numerical fixture there are exactly two shared voxels. At native
+   indices `(1, 2, 3)` the values are 6 nodes and 3 neurons; at `(0, 1, 2)`
+   they are 5 nodes and 2 neurons. The voxel occupied only by `c/shared` is
+   zero in both outputs. Toggle layer visibility to inspect each metric.
+3. **Action:** Set **Minimum neurons per voxel** to the cohort size and build
+   again. Then set it above that size and build once more.
+   **Expected:** Only voxels shared by every input neuron survive the first
+   change. For the fixture, minimum 3 retains just `(1, 2, 3)` with values 6
+   and 3. Minimum 4 produces two empty layers and reports 0 shared voxels.
+   The minimum remains relative to the input cohort; neurons without usable
+   nodes are reported rather than silently lowering it.
+4. **Action:** Return to minimum 2. Apply the same **Region Filters** and
+   **Voxel Node Filters** that will be used for CCF voxel correlation, then
+   clear **Use active voxel-correlation exclusions** to preview these settings
+   and build again. Also try changing **Node Count Heatmap → Depth bin factor**
+   and changing napari's slicing-axis order.
+   **Expected:** Anatomical include/exclude masks, their dilation, node-type
+   restrictions, dendrite-label cohort restrictions, and soma-distance
+   exclusions govern which nodes are counted. Excluded neuron counts remain
+   visible. The separate node-count heatmap's settings do not affect overlap;
+   these volumes keep the atlas shape and unit scale on every axis. They
+   remain aligned with atlas references as the slicing axis changes.
+5. **Action:** In **Tools → Heatmap Sources**, select either or both overlap
+   layers and click **Create Masks from Selected Heatmaps...**.
+   **Expected:** **Histogram** opens with those same sources selected and
+   **Mask Creation** expanded. No blur is required. Set **Create mode →
+   Separate layers**, **Lower bound** to 1, clear **Use upper bound**, and
+   click **Create Mask Layer**. One independent saved mask appears for each
+   chosen source, with exactly its positive overlap voxels. Both metrics
+   produce identical masks at lower bound 1, and the masks are available
+   for region queries and the Mask Editor. Each mask retains its source's
+   overlap metric, minimum, cohort, and filter metadata.
+6. **Action:** Select the neuron-count heatmap, set **Lower bound** to a larger
+   neuron count, and create another mask. Switch **Coordinate space** to
+   **Flat map + Depth** (when available) or **Method** to **Soma Location**.
+   **Expected:** The larger bound retains only voxels meeting that coverage
+   count (the fixture's bound 3 retains only `(1, 2, 3)`). The overlap build
+   button is disabled outside CCFv3 voxel correlation. Previously built
+   volumes and masks remain usable. A message beside the disabled button
+   identifies the missing input, running operation, or setting to change.
+   With **Soma Location** selected, it says to set **Clustering → Method** to
+   **Voxel Correlation**; this does not require a clustering rerun.
+7. **Action:** Run CCFv3 voxel correlation with an excluded region containing
+   shared nodes, plus a node-type or soma-distance restriction. Keep its named
+   assignment active, then clear or change those live filter controls. Enable
+   **Use active voxel-correlation exclusions** and build overlap heatmaps.
+   **Expected:** The **Exclusions** label names the active run. Voxels and
+   node contributions excluded by that run remain zero in both outputs.
+   Neurons excluded by the run do not raise coverage or node counts. Repeat
+   after saving and reopening the project and with a smaller selected cohort;
+   the recorded exclusions still apply. Clearing the checkbox explicitly
+   switches to the edited live settings. In corrected mode, a cohort with
+   only one occupied voxel produces empty overlap outputs because every
+   count vector has zero variance; legacy mode retains its shared counts.
+
+**Manual verification**
+
+- Status: **Not run**
+- Last verified: Never
+- Date recorded: **2026-12-07**
+- Notes: Automated synthetic checks cover counts, distinct file identities,
+  grid boundaries, filters, and the Qt workflow through Tools to saved masks.
+  The exclusion workflow was updated on **2026-12-08**. Human inspection of
+  the atlas-aligned display remains to be performed.
 
 ## Use-Case Template
 
