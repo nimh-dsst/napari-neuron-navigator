@@ -799,13 +799,14 @@ def test_analysis_region_sections_are_collapsed_by_default():
         "Clustering",
         "Region Filters",
         "Voxel Node Filters",
+        "Voxel Overlap Heatmaps",
         "Node Count Heatmap",
         "Select Heatmap Region",
         "Progress",
         "Clustermap",
         "Export Results",
     ]
-    assert expanded == [True, False, False, True, False, True, False, False]
+    assert expanded == [True, False, False, True, True, False, True, False, False]
 
 
 def test_analysis_tab_wraps_content_in_scroll_area():
@@ -856,6 +857,38 @@ def test_analysis_tab_exposes_bulk_cluster_heatmap_button():
 
     assert widget._add_all_cluster_heatmaps_btn._text == "Add All Cluster Heatmaps"
     assert not widget._add_all_cluster_heatmaps_btn.isEnabled()
+
+
+def test_voxel_overlap_availability_tracks_coordinate_space_and_method():
+    module = _import_analysis_tab_module()
+    widget = module.AnalysisTabWidget(_DummyViewer())
+    assert not widget._run_overlap_btn.isEnabled()
+    widget._db = object()
+    widget._atlas = object()
+    _enable_flatmap_coords(widget)
+    assert widget._run_overlap_btn.isEnabled()
+    widget._coordinate_space_combo.setCurrentText("Flat map + Depth")
+    assert not widget._run_overlap_btn.isEnabled()
+    widget._coordinate_space_combo.setCurrentText("CCFv3 Coordinates")
+    widget._clustering_method_combo.setCurrentText("Soma Location")
+    assert not widget._run_overlap_btn.isEnabled()
+    assert "Method to Voxel Correlation" in widget._overlap_status_label.text()
+    assert "No clustering rerun" in widget._run_overlap_btn.toolTip()
+    widget._clustering_method_combo.setCurrentText("Voxel Correlation")
+    assert widget._run_overlap_btn.isEnabled()
+    assert widget._overlap_status_label.text() == ""
+    widget._worker_thread = types.SimpleNamespace(isRunning=lambda: True)
+    widget._update_overlap_button_state()
+    assert not widget._run_overlap_btn.isEnabled()
+
+
+def test_overlap_discards_results_when_source_changes():
+    module = _import_analysis_tab_module()
+    widget = module.AnalysisTabWidget(_DummyViewer())
+    widget._overlap_source = (object(), "old.parquet", "selected rows")
+    widget._on_voxel_overlap_finished(None)
+    assert not widget._viewer.layers
+    assert "inputs changed" in widget._progress_label.text()
 
 
 def test_analysis_tab_defaults_soma_distance_filter_off():

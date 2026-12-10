@@ -47,6 +47,8 @@ def prepare_query_mask(volumes, shape, *, cancel_check=None, progress_callback=N
     for start in range(0, shape[0], 8):
         _check_cancelled(cancel_check)
         slab = slice(start, start + 8)
+        if any(not np.isfinite(array[slab]).all() for array in arrays):
+            raise ValueError("Mask contains NaN or infinite values; correct them before querying.")
         np.greater(arrays[0][slab], 0, out=mask[slab])
         for array in arrays[1:]:
             np.logical_or(mask[slab], array[slab] > 0, out=mask[slab])

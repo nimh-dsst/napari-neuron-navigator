@@ -54,7 +54,8 @@ def _prepare_region_nodes_view(
             conn.execute(
                 "CREATE OR REPLACE TEMP VIEW region_nodes AS "
                 "SELECT CAST(NULL AS VARCHAR) AS swc_id, "
-                "CAST(NULL AS BIGINT) AS voxel_id WHERE FALSE"
+                "CAST(NULL AS BIGINT) AS voxel_id, "
+                "0::BIGINT AS zi, 0::BIGINT AS yi, 0::BIGINT AS xi WHERE FALSE"
             )
             return False, False, None, (), None, ()
 
@@ -137,7 +138,7 @@ def _prepare_region_nodes_view(
         """)
         conn.execute("""
             CREATE OR REPLACE TEMP VIEW region_nodes AS
-            SELECT b.swc_id, v.voxel_id
+            SELECT b.swc_id, v.voxel_id, b.zi, b.yi, b.xi
             FROM base_nodes b
             JOIN occupied_voxels v USING (zi, yi, xi)
         """)
@@ -163,7 +164,7 @@ def _prepare_region_nodes_view(
     conn.execute(f"""
         CREATE OR REPLACE TEMP VIEW region_nodes AS
         WITH mapped AS (
-            SELECT b.swc_id, l.val AS voxel_id
+            SELECT b.swc_id, l.val AS voxel_id, b.zi, b.yi, b.xi
             FROM base_nodes b
             JOIN lut l
                 ON l.idx = (b.zi * ({Y} * {X})::BIGINT + b.yi * {X}::BIGINT + b.xi)
@@ -171,7 +172,7 @@ def _prepare_region_nodes_view(
               AND b.yi >= 0 AND b.yi < {Y}
               AND b.zi >= 0 AND b.zi < {Z}
         )
-        SELECT swc_id, CAST(voxel_id AS BIGINT) AS voxel_id
+        SELECT swc_id, CAST(voxel_id AS BIGINT) AS voxel_id, zi, yi, xi
         FROM mapped
         WHERE voxel_id >= 0
     """)
@@ -273,6 +274,43 @@ def count_correlation_input_nodes(
         )
 
 
+def _prepare_pearson_count_tables(
+    conn: duckdb.DuckDBPyConnection,
+) -> tuple[int, list[str]]:
+    """Prepare the occupied union and neuron variance used by CCF Pearson.
+
+    ``region_nodes`` must already contain the scoped, filtered input. Overlap
+    displays use this same eligibility calculation before counting coverage.
+    """
+    conn.execute("""
+        CREATE OR REPLACE TEMP TABLE counts_by_voxel AS
+        SELECT swc_id, voxel_id, COUNT(*)::BIGINT AS c
+        FROM region_nodes
+        GROUP BY swc_id, voxel_id
+    """)
+    conn.execute("""
+        CREATE OR REPLACE TEMP TABLE voxel_universe AS
+        SELECT COUNT(DISTINCT voxel_id)::BIGINT AS V FROM counts_by_voxel
+    """)
+    conn.execute("""
+        CREATE OR REPLACE TEMP TABLE per_neuron AS
+        WITH stats AS (
+            SELECT swc_id, SUM(c)::DOUBLE AS Sx, SUM(c * c)::DOUBLE AS Sxx
+            FROM counts_by_voxel GROUP BY swc_id
+        )
+        SELECT stats.*, V * Sxx - Sx * Sx AS variance_term
+        FROM stats CROSS JOIN voxel_universe
+    """)
+    zero_variance_ids = [
+        str(row[0]) for row in conn.execute("""
+            SELECT swc_id FROM per_neuron
+            WHERE variance_term <= 0 ORDER BY swc_id
+        """).fetchall()
+    ]
+    voxel_count = int(conn.execute("SELECT V FROM voxel_universe").fetchone()[0])
+    return voxel_count, zero_variance_ids
+
+
 def compute_pearson_correlation_matrix(
     conn: duckdb.DuckDBPyConnection,
     parquet_path: str,
@@ -348,48 +386,8 @@ def compute_pearson_correlation_matrix(
 
     # Count nodes per neuron per voxel
     _progress("Counting nodes per voxel", 3)
-    conn.execute("""
-        CREATE OR REPLACE TEMP TABLE counts_by_voxel AS
-        SELECT
-            swc_id,
-            voxel_id,
-            COUNT(*)::BIGINT AS c
-        FROM region_nodes
-        GROUP BY swc_id, voxel_id
-    """)
-
-    # Compute voxel universe size
-    conn.execute("""
-        CREATE OR REPLACE TEMP TABLE voxel_universe AS
-        SELECT COUNT(DISTINCT voxel_id)::BIGINT AS V
-        FROM counts_by_voxel
-    """)
-
-    # Per-neuron sums for Pearson formula
+    voxel_count, zero_variance_ids = _prepare_pearson_count_tables(conn)
     _progress("Computing per-neuron statistics", 4)
-    conn.execute("""
-        CREATE OR REPLACE TEMP TABLE per_neuron AS
-        WITH stats AS (
-            SELECT
-                swc_id,
-                SUM(c)::DOUBLE AS Sx,
-                SUM(c * c)::DOUBLE AS Sxx
-            FROM counts_by_voxel
-            GROUP BY swc_id
-        )
-        SELECT
-            stats.*,
-            V * Sxx - Sx * Sx AS variance_term
-        FROM stats CROSS JOIN voxel_universe
-    """)
-    zero_variance_ids = [
-        str(row[0])
-        for row in conn.execute("""
-            SELECT swc_id FROM per_neuron
-            WHERE variance_term <= 0 ORDER BY swc_id
-        """).fetchall()
-    ]
-    voxel_count = int(conn.execute("SELECT V FROM voxel_universe").fetchone()[0])
     if zero_variance_ids and use_corrected_pearson:
         logger.warning(
             "%d neuron(s) have zero variance in their voxel counts; "

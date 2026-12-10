@@ -61,6 +61,8 @@ Unless a use case says otherwise:
 | [UC-025](#uc-025-cluster-mos-neurons-by-regional-neurite-profiles) | Cluster regional neurite profiles and inspect MOs cohorts with post hoc annotation overlays | Not run |
 | [UC-026](#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns) | Search single/multiple Tags, delete Tags, and color annotated neurons while retaining the cohort | Not run |
 | [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, recall and rebuild them, and compare spatial regions | Not run |
+| [UC-033](#uc-033-display-atlas-references-while-editing-masks) | Display an atlas background, selected region segmentation, and meshes in the Mask Editor | Not run |
+| [UC-034](#uc-034-view-voxel-overlap-and-convert-it-to-masks) | View total node counts and distinct neuron coverage in shared atlas voxels, then threshold either heatmap into a mask | Not run |
 
 ### UC-001: Download an Allen Mouse Atlas
 
@@ -1277,7 +1279,7 @@ settings.
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-03
+- Updated: 2026-12-04
 - Notes: Automated tests exercise startup, storage, recovery and recall, including
   actual layer rebuilding, automatic saving, display settings, removal, missing
   atlas recovery, legacy table-only recovery and duplicate displayed neuron IDs.
@@ -3764,10 +3766,13 @@ inputs. Recall reproduces the saved version; later edits do not alter its member
    **Expected:** Neuron counts are A=2, B=2, intersection=1, union=3, and one
    exclusive member per set; Jaccard is 1/3 and Dice is 1/2. Spatial voxels are
    measured separately from the thresholded masks and depend on sigma and both
-   thresholds. Membership-only comparison needs no masks.
+   thresholds. Membership-only comparison needs no masks. Repeating a threshold
+   with the same or different bounds creates another independent mask. Repeating
+   blur creation retains earlier blur variants and their masks. **Cancel Mask
+   Creation** stops a background threshold job without publishing partial masks.
 8. **Action:** Click **Create Intersection Mask**, then test disjoint masks,
    changed set membership, a different atlas, and mismatched grids/transforms.
-   **Expected:** A new binary mask contains only shared nonzero voxels, with
+   **Expected:** A new binary mask contains only shared positive voxels, with
    source transforms and provenance retained. Disjoint masks produce an empty
    mask and explicit feedback. Stale membership or incompatible spatial
    coordinates block spatial operations and explain which layers to recreate.
@@ -3803,9 +3808,10 @@ inputs. Recall reproduces the saved version; later edits do not alter its member
   annotations. Dark/light controls were inspected. Run
   `pixi run python scripts/verify_set_recipe_workflow.py --source isocortex_total_right_brainglobe_flatmap.parquet --output /private/tmp/recipe-check-new`
   with a new output folder to repeat. This does not mark the complete human
-  manual procedure as passed.
+  manual procedure as passed. Mask/blur preservation and cancellation steps
+  were added on 2026-12-04 and remain Not run as a human workflow.
 
-### UC-028: Register a Loaded TIF as an Atlas Query Mask
+### UC-028: Register a Loaded TIF or Import a NRRD as an Atlas Query Mask
 
 **Capability**
 
@@ -3814,6 +3820,8 @@ allows a saved TIF to be reused after restarting napari. Positive voxel values
 are inside; zero and negative values are outside. Registration updates the
 layer's mask metadata and retains its data and appearance without creating an
 additional volume. Projects preserve the registration and original layer type.
+The separate Mask Editor also imports binary and integer-label NRRDs using an
+explicit coordinate interpretation and optional nearest-neighbor alignment.
 
 **Prerequisites**
 
@@ -3856,12 +3864,32 @@ additional volume. Projects preserve the registration and original layer type.
    it again. Image masks retain their Image type and original floating-point
    values; Labels masks retain their Labels type. The standalone TIF itself
    does not acquire plugin metadata or recover neuron-set provenance.
+6. **Action:** Click **Open Mask Editor...**, select **Import**, and choose the
+   coordinate interpretation and units. For an anatomically registered NRRD,
+   check **I confirm this volume is anatomically registered to the selected
+   atlas**, then **Import NRRD...**. For headerless data already matching the
+   atlas, explicitly choose **Already on atlas grid (explicit native
+   interpretation)**. For a different sampling grid, explicitly check **Align
+   to Atlas Grid (nearest neighbor)**. Inspect the preview and click **Create
+   Mask(s)**.
+   **Expected:** Binary/label voxels and integer IDs are retained, including IDs
+   above 255. The imported mask is a new saved layer, eligible for Regions
+   queries only after verified native alignment. Missing directions, units,
+   orientation, invalid dimensions, or unconfirmed registration give specific
+   errors. Grid conversion does not perform anatomical image registration.
+7. **Action:** Import with no atlas using complete supported anatomical header
+   metadata; save and reopen the project. Load the matching atlas, confirm
+   registration in **Import**, choose the saved source mask, and click **Align
+   Selected Mask to Atlas Grid** followed by **Create Mask(s)**.
+   **Expected:** The unaligned mask survives as an editor source but is absent
+   from atlas query selection. Alignment creates another mask from saved voxels
+   without requiring the original NRRD file to remain available.
 
 **Manual verification**
 
 - Status: **Not run**
-- Date recorded: **2026-11-05**
-- Notes: Real Qt tests exercise loaded Image/Labels TIFF registration, querying,
+- Date recorded: **2026-12-04**
+- Notes: Real Qt tests exercise NRRD import/alignment and loaded Image/Labels TIFF registration, querying,
   source-provenance preservation, grid/type/atlas rejection, repeat registration,
   and float-image project persistence. The complete manual workflow remains to
   be exercised in napari.
@@ -3966,6 +3994,477 @@ keeping neuron traces. Atlas/reference layers, heatmaps, and Data rows remain.
   reproduction also exposed and fixed a camera-orientation error when closing
   a 3D viewer after its final layer is removed; camera-model coverage includes
   that dimensionality transition.
+
+### UC-030: Edit and Split 3D Masks in a Separate Window
+
+**Capability**
+
+Inspect, correct, and split a mask into independent saved masks. Connected
+components separate disconnected objects; the atlas hemisphere boundary also
+splits bilateral objects connected across the midline.
+
+**Prerequisites**
+
+- Open a project and its neuron Parquet. For anatomical splitting, load the
+  matching atlas with hemisphere annotations.
+- Have a registered native-grid mask with at least two objects. Include one
+  component spanning several slices and a separate example with a thin bridge
+  joining the hemispheres. Record the input layer names and voxel counts.
+- The automated synthetic desktop setup can be generated with
+  `pixi run python scripts/verify_mask_editor.py --output-dir <external folder>`.
+  Its bridged mask is one connected object with an exact left/right partition.
+
+**Steps and expected results**
+
+1. **Action:** At the bottom of **Tools**, expand **Mask Editor**. Inspect
+   **Masks in main window:** and the explanation below it, then click **Open
+   Mask Editor...**. The button is also available in Histogram and Regions.
+   Collapse and expand **Mask Editor**, **Blur Generation**, **Neuron Set
+   Overlap**, and **Region Isolation**.
+   **Expected:** A separate napari window opens with source selection, slice/3D
+   rendering, and editor controls. Clicking again raises the same window.
+   The four Tools subsections start collapsed and toggle independently;
+   **Heatmap Sources** stays visible without a collapse control.
+   The mask list matches the editor's available sources and updates when masks
+   are added, renamed, or removed. With no masks, it reads **No masks available
+   in the main window.** The explanation says the editor opens in a separate
+   window and **Create Mask(s)** imports edited masks as new main-window layers.
+   Resize the editor to an ordinary window height (600–760 pixels). In **Masks**, use **Tool**
+   to switch between **Objects**, **Morphology**, **Combine Masks**, **Allen
+   Regions**, and **Import**, and scroll each tool's contents.
+   **Expected:** **Source and labels**, **Tool**, the output name, **Create
+   Mask(s)**, and **Discard All** remain accessible outside the tool's scroll
+   area. **Source and labels** starts expanded and can be collapsed to make
+   more room. **Advanced / grid details** starts collapsed and contains the
+   memory budget and grid information. **Choose regions** in **Allen Regions**
+   starts collapsed; expanding it reveals the region tree and region operations.
+   **References** provides independent atlas display controls; see UC-033.
+2. **Action:** Select **Source mask** and open **Label values**. For an imported
+   integer-label mask, use a volume containing background `0` and at least two
+   known positive values, such as `7` and `300`. Search and check multiple values,
+   or use **Select all labels**. Click **Preview Editable Copy**.
+   **Expected:** The searchable dropdown lists the positive values actually
+   present in the selected mask, in numeric order, with every value checked by
+   default. Zero is excluded. The dropdown stays open when toggling checkboxes;
+   **Clear selection** makes preview actions request at least one label.
+   Selecting another source refreshes the choices and selects all its values.
+   Renaming preserves a subset; painting/erasing a source updates its choices.
+   A binary mask offers only `1`; an empty mask reads **No nonzero labels**.
+   With all values selected, an editable copy retains the original label IDs;
+   a restricted selection produces a binary copy of only the checked values.
+   In the editor's napari layer list, select the draft and select a positive
+   **label** value in the layer controls. Click **Set label color…**, choose a
+   specific color, and accept. Repeat and cancel the color dialog.
+   **Expected:** Only the chosen label's display color changes. Other existing
+   label colors and all voxels stay unchanged, and background `0` stays
+   transparent. Cancelling leaves the palette unchanged. The button is disabled
+   for background, source context, or an absent preview. Chosen colors survive
+   **Create Mask(s)**, project reopening, and making a new editable copy.
+   **Action:** Paint/erase using napari's Labels tools, enter an output name,
+   then click **Create Mask(s)**.
+   **Expected:** The draft changes independently. A new layer appears in the
+   main viewer and is saved in the project; the source is unchanged. Renaming
+   the source preserves its identity and selector checkmarks.
+   Repeat with a binary dilation preview and paint label `2` before saving.
+   The new label stays visible in the preview and saved layer, including after
+   project reopening; saved foreground counts reflect the edited voxels.
+3. **Action:** On **Objects**, choose **6 neighbors** and click **Find Objects**.
+   Inspect the map and table; repeat with **18 neighbors** and **26 neighbors**.
+   Select object rows, click **Preview Selected Objects**, then **Create Mask(s)**.
+   **Expected:** Components are detected in 3D, including across slices.
+   Connectivity controls edge/corner contacts. Distinct integer labels stay
+   separate unless **Combine selected labels into binary foreground** is
+   explicitly enabled. Only chosen objects become independent binary masks.
+4. **Action:** Select the bridged bilateral source. Choose **Left / right (no
+   reference)** and **Preview Hemisphere Split**, then **Create Mask(s)**.
+   Repeat with **Ipsilateral to left** or **Ipsilateral to right**.
+   **Expected:** Splitting works even though object detection finds one
+   connected object. Outputs do not overlap, and their union equals the full
+   source foreground. Anatomical side follows atlas hemisphere codes; relative
+   names follow the chosen reference.
+5. **Action:** Cancel an operation; edit/remove/transform its source during
+   computation; switch projects; close/reopen the editor. Try a grid mismatch,
+   absent hemisphere annotations, and an operation exceeding the memory budget.
+   **Expected:** Cancelled/stale results cannot create final masks. Closing
+   hides the reusable editor while active work continues. Source/project
+   changes retain existing previews but disable saving stale results. Errors are specific;
+   no objects are silently dropped or downsampled. More than 10,000 detected
+   objects requires narrowing the input or refining the mask before display.
+6. **Action:** Save/reopen the project and query the new masks in Regions.
+   **Expected:** Names, identities, integer voxels, alignment, source provenance,
+   and edited results survive. Known source neurons remain eligible for the
+   existing exclusion rule; missing provenance is reported explicitly.
+7. **Action:** Translate, scale, or rotate a preview layer, then click **Create
+   Mask(s)** and reopen the project. For a translated result, select it in the
+   editor, confirm registration under **Import**, and click **Align Selected
+   Mask to Atlas Grid**, then **Create Mask(s)** again.
+   **Expected:** The saved/reopened layer retains the preview's complete
+   transform and physical grid. A changed grid is unavailable for atlas
+   queries until explicit alignment creates a new native-grid mask. Changes
+   to a preview during saving discard that save without creating final masks.
+8. **Action:** On macOS, display an editable preview, use the green window
+   button to enter Full Screen, wait for the transition to finish, and close
+   the editor using its native red close button. Reopen it with **Open Mask
+   Editor...** and repeat three times, including once with an operation running.
+   **Expected:** Closing exits Full Screen with the canvas intact and hides the
+   native window completely. No frozen image or ghost window remains. The main
+   viewer stays responsive and saved/source masks stay unchanged. Reopening
+   shows the same editor, preview layers, painted labels, transforms, and output
+   name. Active work continues while hidden; reopening during fullscreen exit
+   cancels the pending hide.
+9. **Action:** With unsaved edits and object/overlap results displayed, click
+   **Discard All**, alongside **Create Mask(s)**. Repeat during an operation
+   and during saving. Then click **Preview Editable Copy** again.
+   **Expected:** Temporary editor layers, edits, pending outputs, result tables,
+   and output name clear. Active work is cancelled without late results or a
+   partial save appearing. Source and saved masks in the main viewer stay
+   unchanged. The same editor window and canvas remain usable for a new preview.
+
+**Manual verification**
+
+- Status: **Partially verified** — fullscreen dismissal passed; complete workflow **Not run**
+- Date recorded: **2026-12-07**
+- Notes: Automated backend and real Qt tests cover splitting, editing, stale
+  results, rollback, and persistence. An automated visible desktop script is
+  supplied separately; the complete human workflow has not been exercised.
+  Label/transform regression steps were added on 2026-12-07.
+  Tools subsection layout checks were added on 2026-12-07; human verification
+  of that layout is **Not run**.
+  Label-value dropdown checks were added on 2026-12-07; human verification
+  of those controls is **Not run**.
+  Color-picker and compact editor layout checks were added on 2026-12-07;
+  human verification of these controls is **Not run**.
+  **Fullscreen dismissal failed on 2026-12-07 (user report):** Closing the mask
+  editor while it is in macOS Full Screen leaves a frozen image/ghost window;
+  Python keeps running. This is distinct from the Python crash seen during
+  automated teardown. Step 8 records the manual regression; the other steps
+  still require complete human verification.
+  **Automated follow-up on 2026-12-07:** Closing now waits for completed native
+  fullscreen exit and hides the editor, retaining the window, canvas, edits,
+  and active work. Three native hide/reopen cycles verified the same window,
+  canvas, draft, edited voxels, and transform. **Discard All** then cleared only
+  temporary work, and another preview succeeded in that viewer. The main
+  layers stayed unchanged.
+  **User-confirmed retest on 2026-12-07:** Closing the fullscreen mask editor
+  on macOS now works. This confirms the dismissal portion of step 8; manual
+  verification of retained edits, active work, and **Discard All** is pending.
+
+### UC-031: Create Morphological, Intersection, and Union Masks
+
+**Capability**
+
+Dilate or erode a mask and combine generated/imported masks without replacing
+the inputs or requiring neuron-set membership.
+
+**Prerequisites**
+
+- Open a project/source and the **Mask Editor**. Use two compatible saved masks
+  with both shared and exclusive foreground voxels, plus a disjoint mask.
+- For physical morphology, use a calibrated orthogonal grid with known spacing.
+  Keep a transformed copy for rejection checks. Record masks and parameters.
+
+**Steps and expected results**
+
+1. **Action:** Select a mask, open **Morphology**, choose **Iterations (voxels)**,
+   and set **Iterations**. Choose connectivity under **Objects**, then click
+   **Preview Dilation** or **Preview Erosion** and **Create Mask(s)**.
+   **Expected:** A new binary mask contains the expected added/removed voxels.
+   Erosion treats the outside of the volume as background. Multiple selected
+   label IDs require explicit combination for binary morphology.
+2. **Action:** Select **Physical radius (µm)** and test a radius on anisotropic
+   voxels, including zero. Try an uncalibrated or sheared grid.
+   **Expected:** Physical distance accounts for spacing; zero creates an
+   independent unchanged result. Unsupported physical geometry explains the
+   need to align/calibrate first. Region-query percentage dilation is unchanged.
+3. **Action:** Under **Combine Masks**, select at least two sources and click
+   **Preview Intersection** or **Preview Union**, then **Create Mask(s)**.
+   Repeat with imported masks, disjoint masks, and three inputs.
+   **Expected:** **Label values** lists the union of positive integer values
+   present in the selected masks; checked values apply to every input. All
+   values are selected initially. Foreground is finite positive voxels or
+   explicitly checked labels. Intersection retains shared voxels; union retains
+   any included voxels. Empty outputs are identified. Inputs stay unchanged and
+   queries do not require set membership.
+4. **Action:** Repeat an operation under the same output name. Try mismatched
+   shapes, origins, scales, rotations, and frames; cancel a job; reopen the project.
+   **Expected:** New identities/names preserve earlier results. Incompatible
+   grids are rejected without automatic resampling. Cancel leaves no final
+   outputs; successful results survive project restoration.
+
+**Manual verification**
+
+- Status: **Not run**
+- Date recorded: **2026-12-04**
+- Notes: Exact synthetic array tests cover morphology, empty results,
+  connectivity, Boolean operations, transform validation, and cancellation.
+  Label-value dropdown checks were added on 2026-12-07 and remain **Not run**
+  as a human workflow.
+
+### UC-032: Inspect Allen Region Overlap and Create Anatomical Masks
+
+**Capability**
+
+See which Allen regions overlap a mask, preview the intersecting locations,
+and create masks by intersection or union with selected anatomical regions.
+
+**Prerequisites**
+
+- Open a project/source, a matching atlas, and the **Mask Editor** with a mask
+  verified on the native atlas grid.
+- Choose a mask crossing known regions/hemispheres and some annotation
+  background. Record atlas name/version/resolution and selected region IDs.
+
+**Steps and expected results**
+
+1. **Action:** Choose the mask, set **Tool** to **Allen Regions**, and click
+   **Calculate Allen Overlap**.
+   **Expected:** The table lists region ID, acronym/name, overlap voxels,
+   physical volume in µm³, and **% of selected mask**. The denominator is
+   reported; background/unknown IDs are distinct from named regions.
+2. **Action:** Enable **Roll up ancestor regions (rows overlap)** and repeat.
+   Select a named table row and click **Preview Selected Overlap**. Inspect
+   slices and switch napari to 3D.
+   **Expected:** Ancestors aggregate each direct region once. Parent/child rows
+   overlap and should not be summed as disjoint totals. The preview is spatially
+   co-registered with the dim source context, without creating a final layer.
+   Repeat with rollups disabled and a parent region with its own annotated
+   voxels. **Preview Selected Overlap** matches the selected table count using
+   the hierarchy and hemisphere settings of that calculation, independently
+   of **Include descendants** for region-tree operations. Recalculate overlap
+   to change the table's settings.
+3. **Action:** Expand **Choose regions**. Select regions in the region tree,
+   choose **Include descendants**
+   and **Both hemispheres**, **Left**, or **Right**. Click **Preview Region
+   Intersection** or **Preview Region Union**, then **Create Mask(s)**.
+   **Expected:** Selected region operands are unioned before the chosen Boolean
+   operation. Parent/child selections do not duplicate voxels. Hemisphere
+   selection uses anatomical atlas codes. Source mask, chosen/resolved region
+   IDs, parameters, and atlas identity remain recorded with the result.
+4. **Action:** Test empty overlap, background rows, incompatible grids, absent
+   atlas, cancellation, and project save/reload.
+   **Expected:** Empty overlap has no invented percentage; background cannot be
+   selected as a named-region operand. Invalid inputs produce an explanation.
+   Cancelled results stay temporary; saved masks restore without changing inputs.
+
+**Manual verification**
+
+- Status: **Not run**
+- Date recorded: **2026-12-04**
+- Notes: Synthetic atlas counts and editor integration are automated. Biological
+  interpretation still requires visual inspection of the chosen real dataset.
+
+### UC-033: Display Atlas References While Editing Masks
+
+**Capability**
+
+Use the loaded atlas's reference background, selected region segmentation, and
+3D region meshes as anatomical context in the Mask Editor. A dedicated region
+picker controls these displays independently of the regions used for mask
+intersection, union, and overlap operations.
+
+**Prerequisites**
+
+- Open a project and neuron Parquet, load the matching atlas, and register or
+  generate a mask in the main viewer. For the canonical
+  `isocortex_total_right_brainglobe_flatmap.parquet`, use `allen_mouse_25um` and
+  a native-grid `(528, 320, 456)` mask as described in UC-028.
+- Record the source mask name and foreground voxel count. Use `MOs` and its
+  child `MOs5` to exercise parent/child selection; use `SSp-bfd` as a second
+  independent region. Keep a copy of the original mask for comparison.
+- The automated synthetic setup is available through
+  `pixi run python scripts/verify_mask_editor.py --output-dir <external folder>`.
+
+**Steps and expected results**
+
+1. **Action:** Click **Open Mask Editor...**. In **Masks**, select the source
+   and click **Preview Editable Copy**. In **Tool → Allen Regions**, choose a
+   region for mask operations and record the selection.
+   **Expected:** The draft is independent of the source. The editor has
+   separate **Masks** and **References** tabs.
+2. **Action:** Open **References → Background** and inspect **Show atlas
+   fluorescent background**. Scroll through slices and adjust **Background
+   opacity**. Turn the background off and click **Apply references**, then
+   turn it back on and apply again.
+   **Expected:** The background starts checked and loads automatically at 30%
+   opacity when the editor opens with an atlas, or when an atlas becomes
+   available while it is open. No initial **Apply references** click is needed.
+   The grayscale template appears behind the draft. Clearing references or
+   explicitly switching it off is respected when reopening the same editor.
+   The source and draft voxel values remain unchanged; the existing draft
+   remains selected and can still be saved. No layer is added to the main viewer.
+3. **Action:** Open **References → Regions**, search for and check `MOs`, enable
+   **Show region segmentation**, and click **Apply references**. Adjust
+   **Segmentation opacity**. Return to **Masks** and inspect the mask-operation
+   region selection recorded in step 1.
+   **Expected:** `MOs` and its descendants appear in atlas colors, with other
+   voxels transparent. The reference picker and mask-operation picker retain
+   their independent selections. Opacity changes update the reference display.
+4. **Action:** Enable **Show region meshes (3D)** and click **Apply references**.
+   Inspect the draft, segmentation, and surface in 3D; transpose the display axes.
+   Also check `MOs5` and apply again, then add `SSp-bfd` and repeat.
+   **Expected:** Mesh display switches the editor to 3D. Surfaces surround the
+   corresponding anatomical regions and follow the same atlas axes and spacing
+   as the volume. A selected parent suppresses its redundant child mesh, while
+   an independent selected region gets its own surface. Missing meshes are
+   reported by region rather than silently omitted. Reapplying replaces prior
+   references without accumulating duplicate layers.
+5. **Action:** Return to **Masks**, make another preview, run **Find Objects**,
+   and use **Discard All**. Close/reopen the editor. Create another editable
+   copy, then click **References → Clear references**.
+   **Expected:** Preview replacement, object detection, **Discard All**, and
+   closing/reopening retain the atlas references. **Clear references** removes
+   only reference layers and resets their display checkboxes; the current
+   editable draft and all main-viewer masks remain intact.
+6. **Action:** Display references again and click **Create Mask(s)** for a
+   current draft. Repeat reference loading with no regions selected, cancel a
+   load, and change/unload the atlas during loading. Try without a loaded atlas.
+   **Expected:** Only the draft becomes a saved mask; reference volumes and
+   surfaces remain editor context. A missing region selection produces an
+   explanation while retaining existing references. Cancelled or stale loads
+   cannot add new reference layers. Atlas changes clear the previous atlas's
+   references and selections. Without an atlas, reference controls explain
+   that one must be loaded in the main window.
+
+**Manual verification**
+
+- Status: **Not run**
+- Date recorded: **2026-12-07**
+- Notes: Synthetic Qt and desktop rendering checks are separate from human
+  verification of this workflow on the chosen atlas and biological mask.
+
+### UC-034: View Voxel Overlap and Convert It to Masks
+
+**Capability**
+
+Show where the node-count heatmaps of a chosen cohort share voxels, at the
+loaded atlas's native resolution. **Voxel Overlap Heatmaps** creates two 3D
+images: total node counts in shared voxels (`hot`) and the number of distinct
+neurons represented in each shared voxel (`viridis`). A neuron counts once
+toward coverage even when many of its nodes occupy that voxel. All other
+voxels are zero. **Minimum neurons per voxel** defaults to 2; setting it to the
+cohort size shows the intersection of the entire cohort.
+
+This visualizes shared support of the CCFv3 voxel-count vectors. Pearson
+correlation uses the union of occupied voxels after filtering, with zero counts
+where a neuron is absent; it does not restrict the entire calculation to the
+intersection. The overlap views do not change that policy or run clustering.
+
+**Use active voxel-correlation exclusions** is enabled by default. When a
+matching CCFv3 voxel-correlation assignment is active, overlap reuses its saved
+region rules (including dilation), node filters, Pearson policy, and participating
+neurons. Editing the live Clustering controls does not remove the completed
+run's exclusions. The selected input scope can show a subset of that run;
+neurons outside it contribute no nodes or coverage. With **Whole Parquet**,
+this option uses the recorded run's input cohort. The **Exclusions** label
+names the source run. Clearing the checkbox previews current settings; those
+are also used when no matching voxel run is active.
+
+In corrected Pearson mode, zero-variance neurons contribute neither node
+counts nor coverage. Legacy mode retains them, matching its correlation policy.
+For a subset of a completed run, the run's recorded eligibility remains in
+effect, so shrinking the displayed cohort does not reclassify its neurons.
+
+**Prerequisites**
+
+- Start a project, load a neuron Parquet, and load its matching atlas. For a
+  biological check, use `allen_mouse_25um` and
+  `isocortex_total_right_brainglobe_flatmap.parquet`, then populate the Data
+  table with a small cohort and record the selected `file_id` values.
+- Use at least two neurons with known shared voxels and retain a neuron with
+  no shared voxels as a control. Keep neuron identities separate by `file_id`,
+  including any neurons whose display `neuron_id` values match.
+- For an exact numerical check, prepare a Parquet with the usual node and
+  region columns and this count pattern on a 25 μm grid. Coordinates below
+  are SWC `(x, y, z)` in microns; all listed rows may use type 0. Put the three
+  files in the Data table. Use distinct `file_id` values `a/shared`, `b/shared`,
+  and `c/shared`, with the same display `neuron_id` (`shared`) and distinct
+  subjects. Repeated node IDs across files are allowed.
+
+  | Coordinate | a/shared rows | b/shared rows | c/shared rows |
+  |---|---:|---:|---:|
+  | `(31.25, 56.25, 81.25)` | 3 | 2 | 1 |
+  | `(6.25, 31.25, 56.25)` | 1 | 4 | 0 |
+  | `(6.25, 6.25, 31.25)` | 0 | 0 | 7 |
+
+**Steps and expected results**
+
+1. **Action:** In **Analysis → Clustering**, choose **CCFv3 Coordinates**,
+   **Voxel Correlation**, and **Input neurons → Selected Rows**. Select the
+   cohort's rows in **Data**, leave its **Region Filters** empty and
+   **Voxel Node Filters** off, and leave **Clustering name** blank.
+   **Expected:** **Build Overlap Heatmaps** is available without a clustering
+   run or name. With no atlas or Parquet it is disabled. With fewer than two
+   selected rows, building reports that at least two neurons are required.
+2. **Action:** In **Voxel Overlap Heatmaps**, leave **Minimum neurons per
+   voxel** at 2 and click **Build Overlap Heatmaps**.
+   **Expected:** Two images appear: **Voxel Overlap Total Node Counts (≥2
+   neurons)** and **Voxel Overlap Neuron Counts (≥2 neurons)**. Progress
+   reports the shared-voxel count and the number of input neurons that have
+   nodes after filtering on the atlas grid, including the excluded count.
+   For the numerical fixture there are exactly two shared voxels. At native
+   indices `(1, 2, 3)` the values are 6 nodes and 3 neurons; at `(0, 1, 2)`
+   they are 5 nodes and 2 neurons. The voxel occupied only by `c/shared` is
+   zero in both outputs. Toggle layer visibility to inspect each metric.
+3. **Action:** Set **Minimum neurons per voxel** to the cohort size and build
+   again. Then set it above that size and build once more.
+   **Expected:** Only voxels shared by every input neuron survive the first
+   change. For the fixture, minimum 3 retains just `(1, 2, 3)` with values 6
+   and 3. Minimum 4 produces two empty layers and reports 0 shared voxels.
+   The minimum remains relative to the input cohort; neurons without usable
+   nodes are reported rather than silently lowering it.
+4. **Action:** Return to minimum 2. Apply the same **Region Filters** and
+   **Voxel Node Filters** that will be used for CCF voxel correlation, then
+   clear **Use active voxel-correlation exclusions** to preview these settings
+   and build again. Also try changing **Node Count Heatmap → Depth bin factor**
+   and changing napari's slicing-axis order.
+   **Expected:** Anatomical include/exclude masks, their dilation, node-type
+   restrictions, dendrite-label cohort restrictions, and soma-distance
+   exclusions govern which nodes are counted. Excluded neuron counts remain
+   visible. The separate node-count heatmap's settings do not affect overlap;
+   these volumes keep the atlas shape and unit scale on every axis. They
+   remain aligned with atlas references as the slicing axis changes.
+5. **Action:** In **Tools → Heatmap Sources**, select either or both overlap
+   layers and click **Create Masks from Selected Heatmaps...**.
+   **Expected:** **Histogram** opens with those same sources selected and
+   **Mask Creation** expanded. No blur is required. Set **Create mode →
+   Separate layers**, **Lower bound** to 1, clear **Use upper bound**, and
+   click **Create Mask Layer**. One independent saved mask appears for each
+   chosen source, with exactly its positive overlap voxels. Both metrics
+   produce identical masks at lower bound 1, and the masks are available
+   for region queries and the Mask Editor. Each mask retains its source's
+   overlap metric, minimum, cohort, and filter metadata.
+6. **Action:** Select the neuron-count heatmap, set **Lower bound** to a larger
+   neuron count, and create another mask. Switch **Coordinate space** to
+   **Flat map + Depth** (when available) or **Method** to **Soma Location**.
+   **Expected:** The larger bound retains only voxels meeting that coverage
+   count (the fixture's bound 3 retains only `(1, 2, 3)`). The overlap build
+   button is disabled outside CCFv3 voxel correlation. Previously built
+   volumes and masks remain usable. A message beside the disabled button
+   identifies the missing input, running operation, or setting to change.
+   With **Soma Location** selected, it says to set **Clustering → Method** to
+   **Voxel Correlation**; this does not require a clustering rerun.
+7. **Action:** Run CCFv3 voxel correlation with an excluded region containing
+   shared nodes, plus a node-type or soma-distance restriction. Keep its named
+   assignment active, then clear or change those live filter controls. Enable
+   **Use active voxel-correlation exclusions** and build overlap heatmaps.
+   **Expected:** The **Exclusions** label names the active run. Voxels and
+   node contributions excluded by that run remain zero in both outputs.
+   Neurons excluded by the run do not raise coverage or node counts. Repeat
+   after saving and reopening the project and with a smaller selected cohort;
+   the recorded exclusions still apply. Clearing the checkbox explicitly
+   switches to the edited live settings. In corrected mode, a cohort with
+   only one occupied voxel produces empty overlap outputs because every
+   count vector has zero variance; legacy mode retains its shared counts.
+
+**Manual verification**
+
+- Status: **Not run**
+- Last verified: Never
+- Date recorded: **2026-12-07**
+- Notes: Automated synthetic checks cover counts, distinct file identities,
+  grid boundaries, filters, and the Qt workflow through Tools to saved masks.
+  The exclusion workflow was updated on **2026-12-08**. Human inspection of
+  the atlas-aligned display remains to be performed.
 
 ## Use-Case Template
 

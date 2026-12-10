@@ -6,6 +6,7 @@ Provides UI for:
 3. Clustermap visualization (embedded matplotlib canvas)
 4. Node count heatmap generation
 5. Applying neuron colors by cluster assignment
+6. Native atlas voxel overlap heatmaps
 """
 
 from __future__ import annotations
@@ -602,6 +603,7 @@ class AnalysisTabWidget(QWidget):
             )
         self._run_corr_btn.setEnabled(ready and not busy and bool(self._clustering_name_input.text().strip()))
         self._run_heat_btn.setEnabled(ready and not busy)
+        self._update_overlap_button_state()
         dendrite_scan = getattr(self, "_voxel_dendrite_scan_btn", None)
         if dendrite_scan is not None:
             dendrite_scan.setEnabled(ready and not busy)
@@ -1014,6 +1016,66 @@ class AnalysisTabWidget(QWidget):
 
         # Set initial visibility
         self._on_clustering_method_changed(self._clustering_method_combo.currentText())
+
+        self._overlap_section = CollapsibleSection(
+            "Voxel Overlap Heatmaps", expanded=True,
+        )
+        overlap_layout = self._overlap_section.content_layout()
+        overlap_info = QLabel(
+            "Use Clustering's Input neurons with CCFv3 Coordinates and Voxel "
+            "Correlation. Reuse the active run's exclusions or preview the current "
+            "region, node and Pearson settings. Builds total node counts "
+            "and distinct neuron counts in shared voxels at native atlas resolution. "
+            "No clustering run is required. Correlation also includes voxels "
+            "occupied by just one neuron, using zero counts for absent neurons."
+        )
+        overlap_info.setWordWrap(True)
+        overlap_layout.addWidget(overlap_info)
+        self._overlap_use_active_run_cb = QCheckBox(
+            "Use active voxel-correlation exclusions"
+        )
+        self._overlap_use_active_run_cb.setChecked(True)
+        self._overlap_use_active_run_cb.setToolTip(
+            "Reuse the active CCFv3 voxel-correlation run's region and node "
+            "filters, Pearson policy and participating neurons, even if the "
+            "Clustering controls have changed. Input neurons still selects "
+            "which members to display. Without an active voxel run, use "
+            "current settings."
+        )
+        self._overlap_use_active_run_cb.toggled.connect(
+            self._update_overlap_button_state
+        )
+        overlap_layout.addWidget(self._overlap_use_active_run_cb)
+        self._overlap_inputs_label = QLabel("")
+        self._overlap_inputs_label.setWordWrap(True)
+        overlap_layout.addWidget(self._overlap_inputs_label)
+        overlap_row = QHBoxLayout()
+        overlap_row.addWidget(QLabel("Minimum neurons per voxel:"))
+        self._overlap_min_neurons_spin = QSpinBox()
+        self._overlap_min_neurons_spin.setRange(2, 1000000000)
+        self._overlap_min_neurons_spin.setValue(2)
+        self._overlap_min_neurons_spin.setToolTip(
+            "2 shows voxels shared by any two input neurons. Set this to the "
+            "input neuron count to require overlap of the entire selection. "
+            "Neurons are counted once per voxel, regardless of their node count."
+        )
+        overlap_row.addWidget(self._overlap_min_neurons_spin)
+        overlap_layout.addLayout(overlap_row)
+        overlap_hint = QLabel(
+            "Convert either heatmap to a mask using Tools / Histogram. "
+            "Use a lower threshold of 1 to keep every displayed overlap voxel."
+        )
+        overlap_hint.setWordWrap(True)
+        overlap_layout.addWidget(overlap_hint)
+        self._run_overlap_btn = QPushButton("Build Overlap Heatmaps")
+        self._run_overlap_btn.setEnabled(False)
+        self._run_overlap_btn.clicked.connect(self._run_voxel_overlap)
+        overlap_layout.addWidget(self._run_overlap_btn)
+        self._overlap_status_label = QLabel("")
+        self._overlap_status_label.setWordWrap(True)
+        overlap_layout.addWidget(self._overlap_status_label)
+        self._update_overlap_button_state()
+        layout.addWidget(self._overlap_section)
 
         # --- Node Count Heatmap group ---
         self._heatmap_section = CollapsibleSection(
@@ -1808,6 +1870,7 @@ class AnalysisTabWidget(QWidget):
 
     def _update_clustering_visibility(self) -> None:
         """Show/hide clustering controls for the coord space + method combo."""
+        self._update_overlap_button_state()
         is_flatmap = self._current_coordinate_space() == _COORD_SPACE_FLATMAP
         method = self._clustering_method_combo.currentText()
         is_soma = method == _CLUSTER_METHOD_SOMA
@@ -2537,6 +2600,173 @@ class AnalysisTabWidget(QWidget):
 
         thread.start()
 
+    def _active_voxel_overlap_assignment(self):
+        """Return a recorded CCF voxel run for the loaded source and atlas."""
+        store = self.__dict__.get("_cluster_assignment_store")
+        active = getattr(store, "active", None)
+        if active is None or active.coordinate_space != _COORD_SPACE_CCF:
+            return None
+        metadata = active.run_metadata
+        if metadata.get("analysis_method") != "voxel_correlation":
+            return None
+        source = metadata.get("source_parquet_path")
+        if source is None or self._parquet_path is None:
+            return None
+        if Path(source).resolve() != Path(self._parquet_path).resolve():
+            return None
+        if metadata.get("atlas_name") != getattr(self._atlas, "atlas_name", None):
+            return None
+        resolution = tuple(metadata.get("atlas_resolution_um") or ())
+        if resolution != tuple(getattr(self._atlas, "resolution", ())):
+            return None
+        checkbox = getattr(self, "_overlap_use_active_run_cb", None)
+        return active if checkbox is not None and checkbox.isChecked() else None
+
+    def _voxel_overlap_unavailable_reason(self) -> str:
+        """Explain the current input or processing restriction on overlap builds."""
+        if getattr(self, "_db", None) is None:
+            return "Load a neuron Parquet to build overlap heatmaps."
+        if getattr(self, "_atlas", None) is None:
+            return "Load an atlas to build overlap heatmaps."
+        thread = getattr(self, "_worker_thread", None)
+        if thread is not None and thread.isRunning():
+            return "Wait for the current Analysis operation to finish."
+        if self._current_coordinate_space() != _COORD_SPACE_CCF:
+            return "Set Clustering → Coordinate space to CCFv3 Coordinates."
+        if self._clustering_method_combo.currentText() != _CLUSTER_METHOD_VOXEL:
+            return (
+                "Set Clustering → Method to Voxel Correlation. "
+                "No clustering rerun is needed."
+            )
+        return ""
+
+    def _update_overlap_button_state(self, *_args) -> None:
+        """Enable overlap builds and show why they are unavailable when blocked."""
+        button = getattr(self, "_run_overlap_btn", None)
+        if button is None:
+            return
+        reason = self._voxel_overlap_unavailable_reason()
+        button.setEnabled(not reason)
+        button.setToolTip(reason)
+        inputs_label = getattr(self, "_overlap_inputs_label", None)
+        if inputs_label is not None:
+            active = self._active_voxel_overlap_assignment()
+            inputs_label.setText(
+                f"Exclusions: active run '{active.name}'."
+                if active is not None else "Exclusions: current Clustering settings."
+            )
+        status = getattr(self, "_overlap_status_label", None)
+        if status is not None:
+            status.setText(reason)
+            status.setVisible(bool(reason))
+
+    def _run_voxel_overlap(self) -> None:
+        """Snapshot the CCF correlation controls and build both overlap layers."""
+        reason = self._voxel_overlap_unavailable_reason()
+        if reason:
+            self._progress_label.setText(reason)
+            return
+        proceed, file_ids, scope_label, _ = self._resolve_cluster_query_file_scope()
+        if not proceed:
+            return
+        active = self._active_voxel_overlap_assignment()
+        try:
+            if active is not None:
+                from ..analysis.voxel_overlap import overlap_filters_from_correlation_run
+
+                settings = overlap_filters_from_correlation_run(active.run_metadata)
+                if file_ids is None:
+                    file_ids = list(active.input_file_ids)
+            else:
+                region_filter = self._selected_cluster_region_filter()
+                selection = (
+                    region_filter.legacy_selection() if region_filter is not None
+                    else self._selected_cluster_region_selection()
+                )
+                settings = {
+                    "region_filter": region_filter,
+                    "region_selection": selection,
+                    "dilation_fraction": (
+                        self._dilation_spin.value() / 100.0
+                        if region_filter is None and selection is not None else 0.0
+                    ),
+                    "voxel_node_filter": self._selected_voxel_node_filter(),
+                    "use_corrected_pearson": self._corrected_pearson_cb.isChecked(),
+                }
+        except (ValueError, KeyError, TypeError) as error:
+            self._progress_label.setText(str(error))
+            return
+        region_filter = settings["region_filter"]
+        selection = settings["region_selection"]
+        has_includes = bool(
+            region_filter.include_rules if region_filter is not None else selection is not None
+        )
+        if not has_includes and active is None and self._selected_cluster_region_scope() == _ANALYSIS_SCOPE_WHOLE:
+            self._progress_label.setText("Select at least one included region.")
+            return
+        if region_filter is not None and any(
+            not rule.represented_region_ids
+            for rule in (*region_filter.include_rules, *region_filter.exclude_rules)
+        ):
+            self._progress_label.setText("Selected region(s) have no represented dataset regions.")
+            return
+        if region_filter is None and selection is not None and not selection.represented_region_ids:
+            self._progress_label.setText("Selected region(s) have no represented dataset regions.")
+            return
+        from ..workers import VoxelOverlapWorker
+
+        worker = VoxelOverlapWorker(
+            self._parquet_path, self._atlas,
+            file_ids=file_ids,
+            minimum_neurons=int(self._overlap_min_neurons_spin.value()),
+            **settings,
+            correlation_eligible_file_ids=(
+                tuple(active.assignments) if active is not None else None
+            ),
+            correlation_run=(
+                {"assignment_id": active.assignment_id, "name": active.name,
+                 "correlation": active.run_metadata.get("extra_metadata", {}).get("correlation", {})}
+                if active is not None else None
+            ),
+        )
+        self._overlap_source = (self._atlas, self._parquet_path, scope_label)
+        self._start_background_worker(worker, self._on_voxel_overlap_finished)
+
+    def _on_voxel_overlap_finished(self, result) -> None:
+        """Publish count and coverage on the native grid for Tools masking."""
+        atlas, parquet_path, scope_label = self._overlap_source
+        self._progress_bar.setVisible(False)
+        if self._atlas is not atlas or self._parquet_path != parquet_path:
+            self._progress_label.setText("Discarded overlap heatmaps because their inputs changed.")
+            return
+        metadata = result.metadata
+        request = _HeatmapRequest(
+            selected_region_id=None, selected_region_acronym=None, region_ids=None,
+            cluster_label=None, file_ids=tuple(metadata["source_file_ids"]),
+            node_types=None, soma_radius_um=None, depth_bin_factor=1,
+            depth_axis=self._current_depth_axis(),
+        )
+        minimum = metadata["minimum_neurons"]
+        for metric, label, volume, colormap in (
+            ("total_node_count", "Total Node Counts", result.node_counts, "hot"),
+            ("distinct_neuron_count", "Neuron Counts", result.neuron_counts, "viridis"),
+        ):
+            self._add_analysis_heatmap_layer(
+                volume, request,
+                layer_name=f"Voxel Overlap {label} (≥{minimum} neurons)",
+                colormap=colormap,
+                extra_metadata={
+                    "voxel_overlap": {**metadata, "metric": metric, "scope": scope_label},
+                    "heatmap_value_kind": metric,
+                },
+            )
+        self._progress_label.setText(
+            f"Added 2 overlap heatmaps: {metadata['overlap_voxel_count']:,} shared voxels "
+            f"(≥{minimum} neurons); {metadata['represented_neuron_count']:,}/"
+            f"{metadata['input_neuron_count']:,} neurons have nodes after filtering "
+            f"on the atlas grid; {metadata['excluded_neuron_count']:,} excluded."
+        )
+
     def _run_heatmap_pipeline(self) -> None:
         """Start the heatmap pipeline in a background thread."""
         if self._db is None or self._atlas is None:
@@ -3108,23 +3338,28 @@ class AnalysisTabWidget(QWidget):
         self,
         volume: np.ndarray,
         request: _HeatmapRequest,
+        *,
+        layer_name: str | None = None,
+        extra_metadata: dict | None = None,
+        colormap=None,
     ):
         """Add one analysis heatmap layer, replacing it unless preservation is on."""
         from napari.utils.colormaps import Colormap
 
-        layer_name = self._heatmap_layer_name(request)
+        layer_name = layer_name or self._heatmap_layer_name(request)
         contrast_limits = _analysis_heatmap_contrast_limits(volume)
 
-        if request.cluster_label is not None:
-            rgba = getattr(self, "_cluster_label_colors", {}).get(
-                request.cluster_label, [0.5, 0.5, 0.5, 1.0]
-            )
-            colormap = Colormap(
-                colors=[[0, 0, 0, 0], [rgba[0], rgba[1], rgba[2], 1.0]],
-                name=f"cluster_{request.cluster_label}",
-            )
-        else:
-            colormap = "hot"
+        if colormap is None:
+            if request.cluster_label is not None:
+                rgba = getattr(self, "_cluster_label_colors", {}).get(
+                    request.cluster_label, [0.5, 0.5, 0.5, 1.0]
+                )
+                colormap = Colormap(
+                    colors=[[0, 0, 0, 0], [rgba[0], rgba[1], rgba[2], 1.0]],
+                    name=f"cluster_{request.cluster_label}",
+                )
+            else:
+                colormap = "hot"
 
         if getattr(self, "_preserve_existing_heatmap_layers", False):
             existing_names = {
@@ -3204,6 +3439,12 @@ class AnalysisTabWidget(QWidget):
             },
         }
 
+        if extra_metadata:
+            metadata.update(extra_metadata)
+            if "voxel_overlap" in extra_metadata:
+                metadata["comparison_filter_signature"]["voxel_overlap"] = (
+                    extra_metadata["voxel_overlap"]
+                )
         layer = self._viewer.add_image(
             volume,
             name=layer_name,

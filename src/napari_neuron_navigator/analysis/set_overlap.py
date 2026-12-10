@@ -70,11 +70,9 @@ def build_set_intersection_mask(layer_a, layer_b, *, set_a, set_b, atlas_name):
     a, b = _validated_set_regions(
         layer_a, layer_b, set_a=set_a, set_b=set_b, atlas_name=atlas_name
     )
-    mask = np.empty(a.shape, dtype=np.uint8)
-    for start in range(0, a.shape[0], 8):
-        slab = slice(start, start + 8)
-        mask[slab] = (a[slab] != 0) & (b[slab] != 0)
-    return mask
+    from .mask_operations import combine_masks
+
+    return combine_masks([a, b], "intersection")
 
 
 def compare_set_regions(layer_a, layer_b, *, set_a, set_b, atlas_name):
@@ -89,8 +87,10 @@ def compare_set_regions(layer_a, layer_b, *, set_a, set_b, atlas_name):
     )
     count_a = count_b = shared = 0
     for start in range(0, a.shape[0], 8):
-        left = a[start : start + 8] != 0
-        right = b[start : start + 8] != 0
+        from .mask_operations import foreground
+
+        left = foreground(a[start : start + 8])
+        right = foreground(b[start : start + 8])
         count_a += int(np.count_nonzero(left))
         count_b += int(np.count_nonzero(right))
         shared += int(np.count_nonzero(left & right))

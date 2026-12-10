@@ -2191,6 +2191,7 @@ def test_set_intersection_layer_retains_both_sources_and_supports_queries(monkey
     sources = [
         types.SimpleNamespace(
             name=f"Mask {name}",
+            data=np.array([[[0, 1], [0, 0]]], dtype=np.uint8),
             scale=(2, 3, 4),
             translate=(5, 6, 7),
             rotate=np.eye(3),
