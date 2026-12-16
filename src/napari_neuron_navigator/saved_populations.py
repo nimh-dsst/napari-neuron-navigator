@@ -1,0 +1,531 @@
+"""Explicit-result publication and immutable population recipes."""
+
+from __future__ import annotations
+
+import copy
+from uuid import uuid4
+
+from .annotation_store import AnnotationStore
+from .neuron_provenance import ProvenanceError, digest
+from .neuron_query import (
+    NeuronQuery,
+    QueryCondition,
+    QueryGroup,
+)
+from .neuron_sets import NeuronSetStore
+from .neuron_state import NeuronEntry
+from .provenance_transitions import record_transition
+
+
+class SavedPopulationWorkflow:
+    """Mixin using a ProjectWorkflow's transaction authority and state adapters."""
+
+    def saved_sets(self):
+        catalog = self.store.data.get("saved_sets")
+        key = self.store.project_id, id(catalog)
+        if (
+            self.__dict__.get("_population_cache_key") == key
+            and self.__dict__.get("_population_cache_catalog") is catalog
+        ):
+            return self._population_cache
+        result = NeuronSetStore()
+        result.load_state(catalog or {"version": 3, "sets": []})
+        self._population_cache_key, self._population_cache = key, result
+        self._population_cache_catalog = catalog
+        return result
+
+    def active_set(self):
+        provider = self.__dict__.get("_active_set_reference_provider")
+        reference = provider() if provider else self.snapshot().get("active_set")
+        return self.saved_sets().get(reference["set_id"]) if reference else None
+
+    def capture_query_request(
+        self, query, *, selected_set=False, bindings=None, name=""
+    ):
+        from .analysis.compound_query import CompoundQueryRequest
+
+        self.flush_inputs()
+        self.require_project(source=True)
+        parent = self.active_set() if selected_set else None
+        if selected_set and parent is None:
+            raise ProvenanceError("Select a saved set before using Selected set scope.")
+        state = self.snapshot()
+        from .neuron_query import walk_conditions
+
+        conditions = tuple(walk_conditions(query.root))
+        set_ids = {
+            identity
+            for c in conditions
+            if isinstance(c, QueryCondition) and c.field == "set"
+            for identity in c.values
+        }
+        assignment_ids = {
+            c.source_id
+            for c in conditions
+            if isinstance(c, QueryCondition) and c.field == "cluster"
+        }
+        pinned_sets = {
+            "version": 3,
+            "sets": [
+                item.to_state()
+                for item in self.saved_sets().sets()
+                if item.set_id in set_ids
+            ],
+        }
+        assignment_state = state.get("cluster_assignments", {})
+        pinned_assignments = {
+            **assignment_state,
+            "sets": [
+                item
+                for item in assignment_state.get("sets", ())
+                if item["assignment_id"] in assignment_ids
+            ],
+        }
+        inputs = {
+            "sets": pinned_sets,
+            "assignments": copy.deepcopy(pinned_assignments),
+            "assignment_dependencies": {
+                identity: producer
+                for identity, producer in self.store.data.get("components", {})
+                .get("assignments", {})
+                .items()
+                if identity in assignment_ids
+            },
+            **copy.deepcopy(bindings or {}),
+        }
+        return CompoundQueryRequest(
+            query,
+            self.store.data["active_source"],
+            self.annotation_ref,
+            scope_file_ids=parent.members if parent else None,
+            scope_set_id=parent.set_id if parent else "",
+            scope_revision=parent.recipe["operation_id"] if parent else "",
+            bindings=inputs,
+            output_name=name or self._unique_set_name("Query"),
+        )
+
+    def _unique_set_name(self, prefix):
+        names = {item.name.casefold() for item in self.saved_sets().sets()}
+        index = 1
+        while f"{prefix} {index}".casefold() in names:
+            index += 1
+        return f"{prefix} {index}"
+
+    def begin_query_set(self, request, *, worker=None):
+        """Record inputs durably before computation without locking Data selection."""
+        self.require_project(source=True)
+        parameters = {"request": request.to_state(), "run_id": request.run_id}
+        if worker is not None:
+            from .provenance_replay import worker_specification
+
+            parameters["worker"] = worker_specification(worker, self.store)
+        return self.store.begin(
+            "query.run",
+            parameters,
+            parents=self._population_parents(request.to_state()),
+            source_id=request.source_id,
+        )
+
+    def _population_parents(self, request):
+        source = request.get("source_id", self.store.data["active_source"])
+        parents = [self.store.data.get("source_roots", {}).get(source)]
+        if request.get("scope_revision"):
+            parents.append(request["scope_revision"])
+        # Pinned catalog dependencies retain their exact producing operations.
+        bindings = request.get("bindings", {})
+        query = NeuronQuery.from_state(request.get("query"))
+        from .neuron_query import walk_conditions
+
+        referenced = {
+            value
+            for condition in walk_conditions(query.root)
+            if isinstance(condition, QueryCondition) and condition.field == "set"
+            for value in condition.values
+        }
+        cluster_ids = {
+            condition.source_id
+            for condition in walk_conditions(query.root)
+            if isinstance(condition, QueryCondition) and condition.field == "cluster"
+        }
+        for item in bindings.get("sets", {}).get("sets", ()):
+            if item["set_id"] in referenced:
+                parents.append((item.get("recipe") or {}).get("operation_id"))
+        for assignment in bindings.get("assignments", {}).get("sets", ()):
+            if assignment["assignment_id"] in cluster_ids:
+                parents.append(
+                    assignment.get("run_metadata", {})
+                    .get("recipe", {})
+                    .get("operation_id")
+                    or bindings.get("assignment_dependencies", {}).get(
+                        assignment["assignment_id"]
+                    )
+                )
+        origin = self.store.data.get("annotation_origins", {}).get(source)
+        if origin:
+            parents.append(origin)
+        return list(dict.fromkeys(p for p in parents if p))
+
+    def publish_query_set(self, request, result, *, operation_id=None):
+        if result.request != request.to_state():
+            raise ProvenanceError(
+                "Query completion does not match its captured request."
+            )
+        return self._publish_population(
+            result.file_ids,
+            query=request.query,
+            name=request.output_name or "Query",
+            set_id=request.output_set_id,
+            run_id=request.run_id,
+            operation_id=operation_id,
+            parameters={"request": request.to_state(), "run_id": request.run_id},
+            extra={
+                "diagnostics": result.diagnostics,
+                "runtime_seconds": result.runtime_seconds,
+            },
+            source_id=request.source_id,
+            parents=self._population_parents(request.to_state()),
+            display_metadata=result.rows.to_dict("records")
+            if result.rows is not None
+            else (),
+        )
+
+    def _publish_population(
+        self,
+        members,
+        *,
+        query=None,
+        name="Set",
+        set_id=None,
+        run_id=None,
+        operation_id=None,
+        kind="query.run",
+        parameters=None,
+        extra=None,
+        source_id=None,
+        parents=None,
+        annotation_updates=None,
+        display_metadata=(),
+    ):
+        self.require_project(source=True)
+        source_id = source_id or self.store.data["active_source"]
+        if source_id != self.store.data["active_source"]:
+            raise ProvenanceError(
+                "The source changed while this population was being computed."
+            )
+        run_id = run_id or uuid4().hex
+        existing = self.store.data.get("query_runs", {}).get(run_id)
+        if existing:
+            item = self.saved_sets().get(existing)
+            if item is None or tuple(item.members or ()) != tuple(
+                sorted(set(map(str, members)))
+            ):
+                raise ProvenanceError(
+                    "A repeated completion differs from the saved result."
+                )
+            return item
+        members = tuple(sorted(set(map(str, members))))
+        set_id = set_id or uuid4().hex
+        definitions = NeuronSetStore()
+        definitions.load_state(self.saved_sets().to_state())
+        if definitions.get(set_id):
+            raise ProvenanceError(
+                "Create a new set; existing set membership is immutable."
+            )
+        if any(item.name.casefold() == name.casefold() for item in definitions.sets()):
+            name = self._unique_set_name(name)
+        parameters = {**(parameters or {}), "run_id": run_id, "set_id": set_id}
+        identity = operation_id or self.store.begin(
+            kind, parameters, parents=parents, source_id=source_id
+        )
+        if operation_id:
+            self.store.amend_request(identity, parameters)
+        before = copy.deepcopy(self.snapshot())
+        annotation_ref = self.annotation_ref
+        annotations = AnnotationStore(self.store)
+        if annotation_updates:
+            annotation_ref = annotations.update(annotation_ref, annotation_updates)
+        recipe = {
+            "version": 1,
+            "project_id": self.store.project_id,
+            "operation_id": identity,
+            "source_id": source_id,
+            "revision": identity,
+            "history_complete": True,
+            "member_count": len(members),
+            "membership_digest": digest(members),
+        }
+        item = definitions.save(
+            name, query or NeuronQuery(), set_id=set_id, members=members, recipe=recipe
+        )
+        state = copy.deepcopy(before)
+        metadata = state.setdefault("neuron_metadata", {})
+        for row in display_metadata:
+            metadata[str(row["file_id"])] = {
+                k: row[k] for k in ("neuron_id", "subject") if k in row
+            }
+        current = {str(row["file_id"]): row for row in before.get("entries", ())}
+        state["entries"] = [
+            copy.deepcopy(current.get(fid, NeuronEntry(fid).to_state()))
+            for fid in members
+        ]
+        state = annotations.apply(annotation_ref, state)
+        state.update(
+            neuron_sets=definitions.to_state(),
+            data_query=NeuronQuery().to_state(),
+            selected_file_ids=[],
+            active_set={"set_id": set_id, "revision": identity},
+        )
+        state["provenance"] = {
+            "version": 1,
+            "project_id": self.store.project_id,
+            "head": identity,
+            "source_id": source_id,
+            "annotation_ref": annotation_ref,
+        }
+        try:
+            transition, _, components = record_transition(
+                self.store,
+                self.store.data["operations"][identity],
+                before,
+                state,
+                self.store.data.get("components", {}),
+            )
+            self.store.complete(
+                identity,
+                state,
+                advance=False,
+                extra={
+                    **(extra or {}),
+                    "published_set": item.to_state(),
+                    "result_file_ids": list(members),
+                    "membership_digest": digest(members),
+                    "annotation_ref": annotation_ref,
+                    "transition": transition,
+                    "components": components,
+                    "parents": list(
+                        dict.fromkeys(
+                            [
+                                *(parents or []),
+                                *self.store.data["operations"][identity]["parents"],
+                            ]
+                        )
+                    ),
+                    **(
+                        {"published_annotation_ref": annotation_ref}
+                        if annotation_updates
+                        else {}
+                    ),
+                },
+            )
+        except Exception as exc:
+            if not self.store.error:
+                self.store.fail(identity, str(exc))
+            raise
+        if annotation_updates:
+            self.annotation_ref = annotation_ref
+            with self.restoring():
+                self.restore(annotations.apply(annotation_ref, self.snapshot()))
+        self.notify(f"Saved set {item.name}: {len(members):,} neurons")
+        return item
+
+    def select_saved_set(self, item):
+        """Change population while retaining current source-wide annotations."""
+        self.require_project(source=True)
+        if item.recipe["source_id"] != self.store.data["active_source"]:
+            raise ProvenanceError("Load this set's source before recalling it.")
+        with self.change("set.select", {"set_id": item.set_id, "recipe": item.recipe}):
+            state = copy.deepcopy(self.snapshot())
+            existing = {str(row["file_id"]): row for row in state.get("entries", ())}
+            state["entries"] = [
+                copy.deepcopy(existing.get(fid, NeuronEntry(fid).to_state()))
+                for fid in item.members
+            ]
+            state = AnnotationStore(self.store).apply(self.annotation_ref, state)
+            state.update(
+                active_set={
+                    "set_id": item.set_id,
+                    "revision": item.recipe["operation_id"],
+                },
+                neuron_sets=self.saved_sets().to_state(),
+                data_query=NeuronQuery().to_state(),
+                selected_file_ids=[],
+            )
+            with self.restoring():
+                self.restore(state)
+
+    def edit_set_members(self, parent, file_ids, *, operation="remove", name=""):
+        self.require_project(source=True)
+        if operation not in {"add", "remove", "retain"}:
+            raise ProvenanceError("Choose add, remove, or retain.")
+        if parent.recipe["source_id"] != self.store.data["active_source"]:
+            raise ProvenanceError("The set belongs to another source revision.")
+        requested = set(map(str, file_ids))
+        if operation == "add":
+            from .db import NeuronDatabase
+
+            with NeuronDatabase(
+                self.store.data["sources"][parent.recipe["source_id"]]["path"]
+            ) as db:
+                available = set(map(str, db.get_neuron_catalog().file_id))
+            invalid = requested - available
+            if invalid:
+                raise ProvenanceError(
+                    "Unknown file_id values: " + ", ".join(sorted(invalid)[:8])
+                )
+        original = set(parent.members)
+        if operation == "retain":
+            requested, operation = original - requested, "remove"
+        members = (
+            original | requested
+            if operation == "add"
+            else original - requested
+            if operation == "remove"
+            else original & requested
+        )
+        query = NeuronQuery(
+            QueryGroup(
+                "any" if operation == "add" else "all",
+                (
+                    QueryCondition("set", "in", (parent.set_id,)),
+                    QueryCondition(
+                        "files",
+                        "not_in" if operation == "remove" else "in",
+                        tuple(sorted(requested)),
+                        description="Manual neuron membership",
+                    ),
+                ),
+            )
+        )
+        return self._publish_population(
+            members,
+            kind="set.membership",
+            query=query,
+            name=name or self._unique_set_name(f"{parent.name} {operation}"),
+            parameters={
+                "operation": operation,
+                "file_ids": sorted(requested),
+                "parent": parent.recipe,
+            },
+            parents=[parent.recipe["operation_id"]],
+        )
+
+    def combine_saved_sets(self, items, *, operation="union", name=""):
+        self.require_project(source=True)
+        if operation not in {"union", "intersection"} or len(items) < 2:
+            raise ProvenanceError("Choose at least two sets and union or intersection.")
+        if any(item is None for item in items):
+            raise ProvenanceError(
+                "A selected set is unavailable. Refresh the list and choose its inputs again."
+            )
+        source = self.store.data["active_source"]
+        if any(item.recipe["source_id"] != source for item in items):
+            raise ProvenanceError("Set operations require the same source revision.")
+        groups = [set(item.members) for item in items]
+        members = (
+            set.union(*groups) if operation == "union" else set.intersection(*groups)
+        )
+        return self._publish_population(
+            members,
+            kind="set.combine",
+            query=NeuronQuery(
+                QueryGroup(
+                    "any" if operation == "union" else "all",
+                    tuple(
+                        QueryCondition("set", "in", (item.set_id,)) for item in items
+                    ),
+                )
+            ),
+            name=name or self._unique_set_name(operation.title()),
+            parameters={
+                "operation": operation,
+                "inputs": [item.recipe for item in items],
+            },
+            parents=[item.recipe["operation_id"] for item in items],
+        )
+
+    def publish_search_set(self, operation_id, result):
+        """Save references, hits, rankings and per-run annotations atomically."""
+        operation = self.store.data["operations"][operation_id]
+        specification = operation["parameters"].get("population", {})
+        references = tuple(map(str, result.reference_file_ids))
+        hits = tuple(map(str, result.hits["file_id"]))
+        current = AnnotationStore(self.store).entries(self.annotation_ref)
+        prefix_length = 10
+        while any(
+            identity != operation_id
+            and identity.startswith(operation_id[:prefix_length])
+            for identity in self.store.data["operations"]
+        ):
+            prefix_length += 2
+        qualifier = f"Search {operation_id[:prefix_length]}"
+        updates = []
+        roles = {fid: [f"{qualifier}: reference"] for fid in references}
+        ranked = []
+        for index, row in enumerate(result.hits.to_dict("records"), 1):
+            fid, rank = str(row["file_id"]), int(row.get("rank", index))
+            ranked.append({"file_id": fid, "rank": rank})
+            roles.setdefault(fid, []).append(f"{qualifier}: rank {rank}")
+        for fid, tags in roles.items():
+            original = current.get(fid, {"tags": [], "notes": ""})
+            updates.append(
+                {
+                    "file_id": fid,
+                    "tags": list(dict.fromkeys([*original.get("tags", ()), *tags])),
+                    "notes": original.get("notes", ""),
+                }
+            )
+        artifact = self.store.put_artifact(
+            {
+                "run_id": operation_id,
+                "references": references,
+                "ranked_hits": ranked,
+                "metadata": result.metadata,
+            }
+        )
+        item = self._publish_population(
+            [*references, *hits],
+            operation_id=operation_id,
+            kind="search.run",
+            name=specification.get("name", self._unique_set_name("Search")),
+            set_id=specification.get("set_id"),
+            run_id=operation_id,
+            parameters={
+                "search_roles": {"references": references, "ranked_hits": ranked}
+            },
+            extra={
+                "search_tag_qualifier": qualifier,
+                "ranking_artifact": artifact,
+                "result_ranked_file_ids": list(hits),
+                "search_reference_file_ids": list(references),
+            },
+            annotation_updates=updates,
+            parents=operation["parents"],
+            display_metadata=[
+                *result.reference_rows.to_dict("records"),
+                *result.hits.to_dict("records"),
+            ],
+        )
+        self._pending.pop(operation_id, None)
+        result.metadata["saved_set"] = {
+            "set_id": item.set_id,
+            "revision": item.recipe["operation_id"],
+        }
+        return item
+
+    def rename_saved_set(self, item, name):
+        definitions = NeuronSetStore()
+        definitions.load_state(self.saved_sets().to_state())
+        updated = definitions.save(
+            name,
+            item.query,
+            set_id=item.set_id,
+            members=item.members,
+            recipe=item.recipe,
+            revisions=item.revisions,
+        )
+        with self.change("set.rename", {"set_id": item.set_id, "name": name}):
+            state = self.snapshot()
+            state["neuron_sets"] = definitions.to_state()
+            with self.restoring():
+                self.restore(state)
+        return updated

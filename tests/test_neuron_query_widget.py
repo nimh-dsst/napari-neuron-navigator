@@ -277,4 +277,5 @@ def test_group_column_is_retired_but_boolean_query_groups_still_work(real_table_
     )
     table.query_editor.group.add_group_button.click()
     assert isinstance(table.query().root.children[0], QueryGroup)
-    assert table.displayed_file_ids() == ["a/shared"]
+    assert table.displayed_file_ids() == []
+    assert "empty nested" in table.query_controller.error

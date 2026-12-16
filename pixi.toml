@@ -5,8 +5,13 @@ description = "A napari plugin for navigating and analyzing neuronal morphologie
 channels = ["conda-forge"]
 platforms = ["win-64", "osx-arm64", "linux-64"]
 
+[system-requirements]
+macos = "14.0"
+
 [tasks]
 test = "pytest -v"
+test-compound-query = { cmd = "pytest -v tests/test_compound_query.py tests/test_neuron_query.py tests/test_set_lineage.py", env = { PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1" } }
+test-lineage-rendering = { cmd = "pytest -v tests/test_set_lineage_rendering.py", env = { NN_RUN_WEBENGINE_TESTS = "1" } }
 # Canvas integration checks require a working desktop OpenGL context.
 test-rendering = { cmd = "pytest -v tests/test_3d_display_flip.py tests/test_flatmap_style_rendering.py tests/test_mask_editor_rendering.py", env = { NN_RUN_RENDERING_TESTS = "1" } }
 test-cov = "pytest -v --cov=napari_neuron_navigator --cov-report=xml"
@@ -18,7 +23,7 @@ napari = { cmd = "napari", depends-on = ["build"] }
 download-test-data = "python scripts/download_test_data.py"
 
 [dependencies]
-python = ">=3.11,<3.13"
+python = ">=3.13,<3.14"
 napari = ">=0.9,<0.10"
 numpy = ">=1.24"
 brainglobe-atlasapi = ">=2.0"
@@ -34,7 +39,11 @@ pytest = ">=7.0"
 pytest-cov = ">=4.0"
 pip = ">=23.0"
 setuptools-scm = ">=8.0"
-pyqt6 = ">=6.8.1,<7"
+pyqt6 = ">=6.12,<6.13"
+pyqt6-webengine = ">=6.12,<6.13"
+# Later 6.140 builds require Qt 6.12.1, while PyQt6 6.12 uses Qt 6.12.0.
+qt6-webengine = { version = "==6.140.0", build = "*_0" }
+pyvis = ">=0.3.2,<0.4"
 pyqtgraph = ">=0.13"
 pynrrd = ">=1.0"
 openpyxl = ">=3.1"
@@ -49,7 +58,7 @@ pre-commit = ">=3.0"
 ruff = ">=0.1"
 
 [feature.ci.dependencies]
-python = "3.11.*"
+python = "3.13.*"
 
 [feature.docs.dependencies]
 python = ">=3.11,<3.13"

@@ -507,18 +507,16 @@ class SearchTabWidget(QWidget):
         self._results_table.itemSelectionChanged.connect(self._update_button_states)
         results_layout.addWidget(self._results_table)
 
-        add_row = QHBoxLayout()
         self._add_selected_btn = QPushButton("Add Selected to Data")
         self._add_selected_btn.clicked.connect(self._add_selected_results)
-        add_row.addWidget(self._add_selected_btn)
+        self._add_selected_btn.hide()
         self._add_all_btn = QPushButton("Add All Results to Data")
         self._add_all_btn.clicked.connect(self._add_all_results)
-        add_row.addWidget(self._add_all_btn)
-        results_layout.addLayout(add_row)
+        self._add_all_btn.hide()
 
         cohort_row = QHBoxLayout()
-        self._annotate_btn = QPushButton("Add & Annotate Search in Data")
-        self._annotate_btn.clicked.connect(self._annotate_search_in_data)
+        self._annotate_btn = QPushButton("Show Saved Search Set in Data")
+        self._annotate_btn.clicked.connect(self._recall_search_result)
         cohort_row.addWidget(self._annotate_btn)
         self._heatmap_btn = QPushButton("Add Search Heatmaps")
         heatmap_menu = QMenu(self._heatmap_btn)
@@ -1104,7 +1102,14 @@ class SearchTabWidget(QWidget):
         workflow = self.__dict__.get("_workflow")
         if workflow is not None:
             try:
-                self._recipe_operation_id = workflow.begin("search.run", {"name": "Voxel similarity search", "request": json_value(request), "metadata": {"scope": request.candidate_scope}})
+                self._recipe_operation_id = workflow.begin(
+                    "search.run",
+                    {
+                        "name": "Voxel similarity search",
+                        "request": json_value(request),
+                        "metadata": {"scope": request.candidate_scope},
+                    },
+                )
             except ProvenanceError as exc:
                 self._status_label.setText(str(exc))
                 return
@@ -1203,6 +1208,14 @@ class SearchTabWidget(QWidget):
     def _on_search_finished(self, result) -> None:
         from ..analysis.search import SearchResultsDocument
 
+        flow = self.__dict__.get("_workflow")
+        saved = result.metadata.get("saved_set")
+        if flow and saved:
+            item = flow.saved_sets().get(saved["set_id"])
+            parameters = flow.store.data["operations"][saved["revision"]]["parameters"]
+            if flow.snapshot().get("active_set") == parameters.get("input_active_set"):
+                flow.select_saved_set(item)
+
         self._last_result = result
         frame = result.hits.copy()
         frame["available"] = True
@@ -1298,9 +1311,7 @@ class SearchTabWidget(QWidget):
         """Describe the result-table range used for Search heatmap colors."""
         if (
             self._result_document is not None
-            and self._result_document.metadata.get(
-                "coordinate_space", SEARCH_SPACE_CCF
-            )
+            and self._result_document.metadata.get("coordinate_space", SEARCH_SPACE_CCF)
             == SEARCH_SPACE_FLATMAP
         ):
             self._heatmap_legend.setText(
@@ -1339,6 +1350,20 @@ class SearchTabWidget(QWidget):
         self._results_table.setRowCount(0)
         self._update_heatmap_legend()
         self._update_button_states()
+
+    def _recall_search_result(self):
+        if self._result_document is None:
+            return
+        reference = self._result_document.metadata.get("saved_set")
+        flow = self.__dict__.get("_workflow")
+        if reference and flow:
+            item = flow.saved_sets().get(reference["set_id"])
+            if item:
+                flow.select_saved_set(item)
+                return
+        self._status_label.setText(
+            "This result has no saved Search set. Run a new Search to create one."
+        )
 
     def _selected_result_rows(self) -> list[int]:
         return sorted({index.row() for index in self._results_table.selectedIndexes()})

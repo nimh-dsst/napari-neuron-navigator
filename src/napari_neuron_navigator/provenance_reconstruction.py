@@ -34,6 +34,7 @@ class ReconstructionMixin:
                 raise ProvenanceError("Missing recipe operations.")
             self.preflight(operations, rebuild=rebuild)
             states = {}
+            self._population_states = states
             for index, operation in enumerate(operations, 1):
                 self.check_cancelled()
                 self.progress(
@@ -188,6 +189,64 @@ class ReconstructionMixin:
         from .provenance_replay import assignment_map
 
         kind, params = operation["kind"], operation["parameters"]
+        if kind in {"set.membership", "set.combine", "set.select"}:
+
+            def members(binding):
+                value = self._population_states.get(binding["operation_id"])
+                if value is None:
+                    raise ProvenanceError("Missing reconstructed input set revision.")
+                return set(state_members(value))
+
+            if kind == "set.select":
+                return sorted(members(params["recipe"]))
+            if kind == "set.combine":
+                groups = [members(binding) for binding in params["inputs"]]
+                return sorted(
+                    set.union(*groups)
+                    if params["operation"] == "union"
+                    else set.intersection(*groups)
+                )
+            original, requested = members(params["parent"]), set(params["file_ids"])
+            mode = params["operation"]
+            return sorted(
+                original | requested
+                if mode == "add"
+                else original - requested
+                if mode == "remove"
+                else original & requested
+            )
+        if kind == "query.run" and "worker" not in params:
+            from .analysis.compound_query import (
+                CompoundQueryRequest,
+                execute_compound_query,
+            )
+            from .annotation_store import AnnotationStore
+            from .cluster_assignments import ClusterAssignmentStore
+            from .db import NeuronDatabase
+            from .neuron_sets import NeuronSetStore
+
+            request = self.reconstructed_query_request(
+                CompoundQueryRequest.from_state(params["request"])
+            )
+            assignments = ClusterAssignmentStore()
+            assignments.load_state(request.bindings.get("assignments", {}))
+            sets = NeuronSetStore()
+            sets.load_state(request.bindings.get("sets") or {"version": 3, "sets": []})
+            with NeuronDatabase(self.source(operation["source_id"])) as db:
+                result = execute_compound_query(
+                    db,
+                    request,
+                    annotations=AnnotationStore(self.store).entries(
+                        request.annotation_ref
+                    ),
+                    assignments=assignments,
+                    sets=sets,
+                    cancel_check=self.cancel_check,
+                    progress=lambda message, *_: self.progress(message),
+                )
+            if list(result.file_ids) != operation["result_file_ids"]:
+                raise ReplayDiverged("Query membership changed during regeneration.")
+            return result.file_ids
         if kind in {"region.atlas", "region.custom"}:
             from .db import NeuronDatabase
 
@@ -207,6 +266,7 @@ class ReconstructionMixin:
         if "worker" in params:
             # Reuse the numerical verification adapter, then feed its actual
             # result into the explicit membership/annotation transition.
+            self._replaying_operation = operation
             result = self.worker(params["worker"])
             computed_ids = self.verify_worker_result(operation, result)
             if kind == "clustering.run":
@@ -252,3 +312,44 @@ class ReconstructionMixin:
         if kind not in KINDS:
             raise ProvenanceError(f"Unsupported operation: {kind}")
         return None
+
+    def reconstructed_query_request(self, request):
+        """Use verified upstream results rather than saved membership caches."""
+        from dataclasses import replace
+
+        bindings = copy.deepcopy(request.bindings)
+        for item in bindings.get("sets", {}).get("sets", ()):
+            producer = (item.get("recipe") or {}).get("operation_id")
+            rebuilt = self._population_states.get(producer)
+            if rebuilt is None:
+                raise ProvenanceError("Missing reconstructed set criterion revision.")
+            item["members"] = list(state_members(rebuilt))
+        for assignment in bindings.get("assignments", {}).get("sets", ()):
+            producer = (assignment.get("run_metadata", {}).get("recipe") or {}).get(
+                "operation_id"
+            ) or bindings.get("assignment_dependencies", {}).get(
+                assignment["assignment_id"]
+            )
+            rebuilt = self._population_states.get(producer)
+            if rebuilt is None:
+                raise ProvenanceError(
+                    "Missing reconstructed clustering criterion revision."
+                )
+            candidate = next(
+                (
+                    a
+                    for a in rebuilt.get("cluster_assignments", {}).get("sets", ())
+                    if a["assignment_id"] == assignment["assignment_id"]
+                ),
+                None,
+            )
+            if candidate is None:
+                raise ProvenanceError("Missing reconstructed clustering assignment.")
+            assignment["assignments"] = copy.deepcopy(candidate["assignments"])
+        scope = request.scope_file_ids
+        if request.scope_revision:
+            parent = self._population_states.get(request.scope_revision)
+            if parent is None:
+                raise ProvenanceError("Missing reconstructed scope revision.")
+            scope = state_members(parent)
+        return replace(request, bindings=bindings, scope_file_ids=scope)

@@ -9,7 +9,7 @@ on:
 
 jobs:
   test:
-    name: ${{ matrix.platform }} (Python 3.11)
+    name: ${{ matrix.platform }} (Python 3.13)
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -26,20 +26,20 @@ jobs:
           environments: ci
 
       - name: Verify Python version
-        run: pixi run -e ci python -c "import sys; assert sys.version_info[:2] == (3, 11), sys.version"
+        run: pixi run -e ci python -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version"
 
       - name: Verify napari version
         run: pixi run -e ci python -c "import napari; assert napari.__version__.startswith('0.9.'), napari.__version__"
 
       - name: Install package in development mode
-        run: pixi run -e ci pip install -e . --no-deps
+        run: pixi run -e ci build
 
       - name: Run tests
         run: pixi run -e ci pytest -v --color=yes
 
   # Keep sidecar I/O diagnostics independent of GUI test collection/failures.
   region-profile-windows:
-    name: Regional-profile sidecar (Windows, Python 3.11)
+    name: Regional-profile sidecar (Windows, Python 3.13)
     runs-on: windows-latest
     timeout-minutes: 20
 
@@ -53,7 +53,7 @@ jobs:
           environments: ci
 
       - name: Verify Python version
-        run: pixi run -e ci python -c "import sys; assert sys.version_info[:2] == (3, 11), sys.version"
+        run: pixi run -e ci python -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version"
 
       - name: Install package in development mode
         run: pixi run -e ci build
@@ -71,7 +71,7 @@ jobs:
 
   # Separate job for Linux with xvfb for headless display
   test-linux:
-    name: ubuntu-latest (Python 3.11)
+    name: ubuntu-latest (Python 3.13)
     runs-on: ubuntu-latest
 
     steps:
@@ -84,13 +84,13 @@ jobs:
           environments: ci
 
       - name: Verify Python version
-        run: pixi run -e ci python -c "import sys; assert sys.version_info[:2] == (3, 11), sys.version"
+        run: pixi run -e ci python -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version"
 
       - name: Verify napari version
         run: pixi run -e ci python -c "import napari; assert napari.__version__.startswith('0.9.'), napari.__version__"
 
       - name: Install package in development mode
-        run: pixi run -e ci pip install -e . --no-deps
+        run: pixi run -e ci build
 
       - name: Install Linux GUI dependencies
         run: sudo apt-get update && sudo apt-get install -y openbox xvfb

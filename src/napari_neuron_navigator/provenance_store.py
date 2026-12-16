@@ -24,6 +24,7 @@ from .neuron_provenance import (
 )
 
 PROJECT_FORMAT = "napari_neuron_navigator.recipe_project"
+PROJECT_VERSION = 2
 
 
 class ProvenanceStore:
@@ -50,7 +51,7 @@ class ProvenanceStore:
             (store.folder / "provenance" / "artifacts").mkdir(parents=True)
             store.data = {
                 "format": PROJECT_FORMAT,
-                "version": 1,
+                "version": PROJECT_VERSION,
                 "project_id": uuid4().hex,
                 "created_at": timestamp(),
                 "software": software_versions(),
@@ -60,6 +61,7 @@ class ProvenanceStore:
                 "operations": {},
                 "working_state": None,
                 "saved_sets": {},
+                "query_runs": {},
                 "annotation_heads": {},
                 "source_roots": {},
                 "components": {},
@@ -84,9 +86,11 @@ class ProvenanceStore:
             store.data = json.loads(store.manifest_path.read_text(encoding="utf-8"))
             if (
                 store.data.get("format") != PROJECT_FORMAT
-                or store.data.get("version") != 1
+                or store.data.get("version") != PROJECT_VERSION
             ):
-                raise ProvenanceError("Unsupported recipe project format/version.")
+                raise ProvenanceError(
+                    "Unsupported project format. This release requires a new version-2 project; older projects cannot be opened."
+                )
             validate_graph(store.data["operations"], store.data["head"])
             recovered = copy.deepcopy(store.data)
             changed = False
@@ -397,6 +401,7 @@ class ProvenanceStore:
                     "source.open",
                     "project.recall",
                     "project.return",
+                    "project.regenerate",
                 }:
                     updated["active_source"] = state.get("provenance", {}).get(
                         "source_id", operation["source_id"]
@@ -416,7 +421,15 @@ class ProvenanceStore:
                 elif operation["kind"] == "project.return":
                     updated["return_context"] = None
                 source = operation["source_id"]
+                updated.setdefault("assignment_heads", {})[source] = self.put_artifact(
+                    state.get("cluster_assignments", {})
+                )
                 annotations = (extra or {}).get("annotation_ref")
+                if operation["kind"] == "project.regenerate":
+                    # None is the valid historical state before any tags/notes
+                    # existed, and must replace a later annotation head too.
+                    updated.setdefault("annotation_heads", {})[source] = annotations
+                    updated.setdefault("annotation_origins", {})[source] = identity
                 if annotations and (
                     not updated.get("return_context")
                     or operation["kind"] == "project.return"
@@ -427,7 +440,7 @@ class ProvenanceStore:
                         updated.setdefault("annotation_origins", {})[source] = origin
                 # A project-wide catalog remains available when recalling an
                 # older table snapshot. Revisions themselves are immutable.
-                if operation["kind"] in {"set.capture", "set.delete"}:
+                if operation["kind"] in {"set.capture", "set.delete", "set.rename"}:
                     set_id = operation["parameters"]["set_id"]
                     catalog = {
                         item["set_id"]: item
@@ -446,6 +459,39 @@ class ProvenanceStore:
                         "version": 3,
                         "sets": list(catalog.values()),
                     }
+            published = (extra or {}).get("published_set")
+            if published:
+                catalog = {
+                    item["set_id"]: item
+                    for item in updated.get("saved_sets", {}).get("sets", ())
+                }
+                catalog[published["set_id"]] = copy.deepcopy(published)
+                updated["saved_sets"] = {"version": 3, "sets": list(catalog.values())}
+                run = operation["parameters"].get("run_id")
+                if run:
+                    previous = updated.setdefault("query_runs", {}).get(run)
+                    if previous and previous != published["set_id"]:
+                        raise ProvenanceError(
+                            "This query run already published another set."
+                        )
+                    updated["query_runs"][run] = published["set_id"]
+            published_annotations = (extra or {}).get("published_annotation_ref")
+            if published_annotations:
+                updated.setdefault("annotation_heads", {})[operation["source_id"]] = (
+                    published_annotations
+                )
+                updated.setdefault("annotation_origins", {})[operation["source_id"]] = (
+                    identity
+                )
+                from .annotation_store import AnnotationStore
+
+                working = AnnotationStore(self).apply(
+                    published_annotations, self.state()
+                )
+                working.setdefault("provenance", {})["annotation_ref"] = (
+                    published_annotations
+                )
+                updated["working_state"] = self.put_artifact(working)
             self._commit(updated)
 
     def begin_replay(self, binding, rebuild):

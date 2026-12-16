@@ -248,12 +248,14 @@ def test_napari_assignment_report_and_saved_group_handoff(
     recipe_project(owner, source)
     try:
         owner._db, owner._atlas = database, profile_atlas
-        owner._neuron_table.populate(list(frame.file_id.unique()))
+        from tests.test_provenance_widget import create_population
+
+        create_population(owner, list(frame.file_id.unique()))
         owner._refresh_regional_profile_status()
         widget = owner._regional_clustering
         widget.cluster_count.setValue(2)
         widget.section.set_expanded(True)
-        owner._tabs.setCurrentIndex(1)
+        owner._tabs.setCurrentWidget(owner._analysis_tab)
         owner.resize(1600, 1050)
         owner.show()
         widget.clustering_name.setText("Regional integration")
@@ -312,7 +314,7 @@ def test_napari_assignment_report_and_saved_group_handoff(
         assert (
             widget.result.metadata["external_annotations_used_for_clustering"] is False
         )
-        scroll = owner._tabs.widget(1).findChild(QScrollArea)
+        scroll = owner._analysis_tab.findChild(QScrollArea)
         scroll.ensureWidgetVisible(widget)
         qt_app.processEvents()
         preview = tmp_path / "regional_clustering.png"

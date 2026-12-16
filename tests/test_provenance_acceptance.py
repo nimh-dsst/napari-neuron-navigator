@@ -10,8 +10,8 @@ from napari_neuron_navigator.neuron_provenance import ProvenanceError, state_mem
 from napari_neuron_navigator.neuron_query import NeuronQuery, QueryCondition, QueryGroup
 from napari_neuron_navigator.provenance_replay import RecipeReplay, assignment_map
 from napari_neuron_navigator.provenance_store import ProvenanceStore
+from tests.test_provenance_widget import create_population, wait_task, write_source
 from tests.test_provenance_widget import owner as owner  # noqa: PLC0414
-from tests.test_provenance_widget import wait_task, write_source
 
 
 def synthetic_source(path):
@@ -149,9 +149,11 @@ def test_region_soma_ten_cluster_seven_partial_selection_voxel_tags_fresh_rebuil
     panel = table._sets_panel
     panel.name_edit.setText("Reproducible refinement")
     panel.create_set()
-    item = table.neuron_sets.sets()[0]
+    item = flow.active_set()
     recipe = {**item.recipe, "members": list(item.members)}
-    expected_state = flow.store.state()
+    expected_state = flow.store.get_artifact(
+        flow.store.data["operations"][item.recipe["operation_id"]]["state_ref"]
+    )
     folder = flow.store.folder
     flow.store.close()
     reopened = ProvenanceStore.open(folder)
@@ -204,34 +206,38 @@ def test_region_soma_ten_cluster_seven_partial_selection_voxel_tags_fresh_rebuil
     flow.store = ProvenanceStore.open(folder)
 
 
-def test_recall_then_edit_and_return_preserves_working_annotations(
+def test_recall_keeps_current_annotations_and_regeneration_restores_history(
     owner, recipe_project, qt_app
 ):
     recipe_project(owner)
     table, flow = owner._neuron_table, owner._workflow
     fid = "subject-a/shared"
-    table.populate([fid])
+    create_population(owner, [fid])
     with flow.change("annotations.edit", {}):
         table._entries[fid].tags = ("original",)
     panel = table._sets_panel
     panel.name_edit.setText("Historical")
     panel.create_set()
-    item = table.neuron_sets.sets()[0]
+    item = flow.active_set()
     with flow.change("annotations.edit", {}):
         table._entries[fid].tags = ("working",)
     working_annotations = flow.annotation_ref
+    working_step = flow.store.head
     owner._recall_recipe_set(item)
     wait_task(qt_app, owner)
-    assert table._entries[fid].tags == ("original",)
-    assert owner._return_working_btn.isEnabled()
-    with flow.change("annotations.edit", {}):
-        table._entries[fid].tags = ("historical branch edit",)
+    assert table._entries[fid].tags == ("working",)
     assert (
         flow.store.data["annotation_heads"][flow.store.data["active_source"]]
         == working_annotations
     )
-    owner._return_to_working_table()
-    wait_task(qt_app, owner)
+    historical = RecipeReplay(flow.store).recall(item.recipe, rebuild=True)
+    assert table._entries[fid].tags == ("working",)
+    flow.restore_verified(historical, item.recipe, kind="project.regenerate")
+    assert table._entries[fid].tags == ("original",)
+    # Any recorded annotation step is also a valid historical target.
+    binding = {**item.recipe, "operation_id": working_step}
+    working = RecipeReplay(flow.store).recall(binding, rebuild=True)
+    flow.restore_verified(working, binding, kind="project.regenerate")
     assert table._entries[fid].tags == ("working",)
     assert flow.annotation_ref == working_annotations
     assert flow.store.data["return_context"] is None
@@ -306,32 +312,38 @@ def test_failed_project_switch_does_not_release_previous_writer(
     monkeypatch.setattr(owner, "_restore_recipe_interface", original)
 
 
-def test_updating_a_set_from_its_own_complement_pins_the_previous_revision(
+def test_complement_creates_a_new_set_and_pins_the_original_input(
     owner, recipe_project
 ):
     recipe_project(owner)
     table, flow = owner._neuron_table, owner._workflow
     a, b = "subject-a/shared", "subject-b/shared"
-    table.populate([a, b])
+    parent = create_population(owner, [a, b])
     table.set_query(
         NeuronQuery(QueryGroup("all", (QueryCondition("files", "in", (a,)),)))
     )
     panel = table._sets_panel
     panel.name_edit.setText("Complement")
     panel.create_set()
-    original = table.neuron_sets.sets()[0]
+    original = flow.active_set()
+    flow.select_saved_set(parent)
     table.set_query(
         NeuronQuery(
             QueryGroup("all", (QueryCondition("set", "not_in", (original.set_id,)),))
         )
     )
     assert table.displayed_file_ids() == [b]
-    panel._save(original.set_id)
-    updated = table.neuron_sets.get(original.set_id)
+    panel.create_set()
+    updated = flow.active_set()
     assert updated.members == (b,)
+    assert updated.set_id != original.set_id
+    assert flow.saved_sets().get(original.set_id).members == (a,)
     assert table.displayed_file_ids() == [b]
-    operation = flow.store.data["operations"][flow.store.head]
-    assert operation["parameters"]["pinned_set_inputs"][0]["recipe"] == original.recipe
+    operation = flow.store.data["operations"][updated.recipe["operation_id"]]
+    assert (
+        operation["parameters"]["request"]["bindings"]["sets"]["sets"][0]["recipe"]
+        == original.recipe
+    )
     assert original.recipe["operation_id"] in operation["parents"]
     assert state_members(
         RecipeReplay(flow.store).recall(
@@ -363,22 +375,30 @@ def test_search_annotations_pin_their_computation_and_ranking(owner, tmp_path):
     assert not errors
     assert search._result_document is not None
     assert search._result_document.metadata["recipe"]["operation_id"] == operation
-    search._annotate_search_in_data()
-    annotation = flow.store.data["operations"][flow.store.head]
-    assert annotation["kind"] == "annotations.search"
-    assert operation in annotation["parents"]
+    saved = flow.active_set()
+    assert len(saved.members) == 4
+    assert request.reference_file_ids[0] in saved.members
+    assert saved.recipe["operation_id"] == operation
+    qualifier = f"Search {operation[:10]}"
     table = owner._neuron_table
     table.set_query(
         NeuronQuery(
             QueryGroup(
-                "all", (QueryCondition("tags", "all", ("Search role: result",)),)
+                "all",
+                (
+                    QueryCondition(
+                        "tags",
+                        "any",
+                        tuple(f"{qualifier}: rank {rank}" for rank in range(1, 4)),
+                    ),
+                ),
             )
         )
     )
     panel = table._sets_panel
     panel.name_edit.setText("Search-derived set")
     panel.create_set()
-    item = table.neuron_sets.sets()[0]
+    item = flow.active_set()
     assert len(item.members) == 3
     assert (
         state_members(
@@ -386,3 +406,51 @@ def test_search_annotations_pin_their_computation_and_ranking(owner, tmp_path):
         )
         == item.members
     )
+
+
+def test_regeneration_removes_later_assignments_and_annotations_outside_child(
+    owner, qt_app, tmp_path, monkeypatch
+):
+    from napari_neuron_navigator.annotation_store import AnnotationStore
+    from napari_neuron_navigator.widgets.neuron_table import NeuronMetadataUpdate
+    from napari_neuron_navigator.workers import SomaClusterWorker
+
+    source = tmp_path / "neurons.parquet"
+    atlas = synthetic_source(source)
+    owner._create_recipe_project(tmp_path / "project")
+    owner._load_parquet_path(source)
+    owner._atlas = atlas
+    parent = create_population(owner)
+    first, _, _ = run_assignment(
+        owner,
+        SomaClusterWorker(
+            str(source), atlas, None, file_ids=parent.members, n_clusters=2
+        ),
+        "Historical soma",
+    )
+    flow = owner._workflow
+    child = flow.edit_set_members(parent, [parent.members[0]], operation="retain")
+    outside = parent.members[-1]
+    owner._neuron_table.apply_metadata_updates(
+        {outside: NeuronMetadataUpdate(tags=("later",))}
+    )
+    with flow.change("annotations.edit", {}):
+        owner._neuron_table._entries[outside].notes = "later note"
+    second, _, _ = run_assignment(
+        owner,
+        SomaClusterWorker(
+            str(source), atlas, None, file_ids=parent.members, n_clusters=3
+        ),
+        "Later soma",
+    )
+    assert len(owner._cluster_assignment_store.sets()) == 2
+    flow.select_saved_set(child)
+    # Ordinary recall keeps all current assignments and outside-neuron annotations.
+    assert owner._cluster_assignment_store.get(second.assignment_id)
+    monkeypatch.setattr(owner, "_confirm_historical_regeneration", lambda _: True)
+    owner._recall_recipe_set(child, rebuild=True)
+    wait_task(qt_app, owner)
+    assert owner._cluster_assignment_store.get(first.assignment_id)
+    assert owner._cluster_assignment_store.get(second.assignment_id) is None
+    assert outside not in AnnotationStore(flow.store).entries(flow.annotation_ref)
+    assert flow.active_set().set_id == child.set_id

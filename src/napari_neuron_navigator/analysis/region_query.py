@@ -153,9 +153,7 @@ class RegionSelection:
                     acronym=(
                         "" if structure is None else str(structure.get("acronym", ""))
                     ),
-                    name=(
-                        "" if structure is None else str(structure.get("name", ""))
-                    ),
+                    name=("" if structure is None else str(structure.get("name", ""))),
                 )
             )
         return cls(tuple(references), include_descendants=include_descendants)
@@ -272,6 +270,49 @@ class RegionalThreshold(RegionQuery):
 RegionalQueryNode: TypeAlias = (
     AllOf | AnyOf | Not | SomaIn | NeuriteIntersects | RegionalThreshold
 )
+
+
+def format_region_query(query: RegionQuery) -> str:
+    """Readable scientific expression, available without importing Qt."""
+
+    def selection_text(selection):
+        labels = tuple(
+            region.acronym or region.name or str(region.region_id)
+            for region in selection.regions
+        )
+        text = labels[0] if len(labels) == 1 else f"ANY({', '.join(labels)})"
+        return text + (" + descendants" if selection.include_descendants else "")
+
+    if isinstance(query, (AllOf, AnyOf)):
+        join = " AND " if isinstance(query, AllOf) else " OR "
+        return (
+            "("
+            + join.join(format_region_query(child) for child in query.children)
+            + ")"
+        )
+    if isinstance(query, Not):
+        return f"NOT ({format_region_query(query.child)})"
+    regions = selection_text(query.region_selection)
+    if isinstance(query, SomaIn):
+        return f"SOMA IN {regions}"
+    side = (
+        ""
+        if query.laterality is QueryLaterality.EITHER
+        else f"{query.laterality.value.upper()} "
+    )
+    if isinstance(query, NeuriteIntersects):
+        return f"NEURITE INTERSECTS {side}{regions}"
+    if isinstance(query, RegionalThreshold):
+        subject = "SOMA" if query.compartment is Compartment.SOMA else "NEURITE"
+        measurement = {
+            RegionalMeasurement.CABLE_LENGTH_UM: "CABLE LENGTH",
+            RegionalMeasurement.NODE_COUNT: "NODE COUNT",
+            RegionalMeasurement.TERMINUS_COUNT: "TERMINI",
+        }[query.measurement]
+        return f"{subject} {measurement} {query.comparison.value} {query.value:g} IN {side}{regions}"
+    raise RegionQueryValidationError(
+        f"Unsupported regional predicate: {type(query).__name__}"
+    )
 
 
 def _validate_children(children: tuple[RegionQuery, ...], label: str) -> None:
@@ -417,9 +458,7 @@ def _selection_from_dict(raw: object) -> RegionSelection:
     include_descendants = raw.get("include_descendants", False)
     if not isinstance(include_descendants, bool):
         raise RegionQueryValidationError("include_descendants must be Boolean")
-    return RegionSelection(
-        tuple(references), include_descendants=include_descendants
-    )
+    return RegionSelection(tuple(references), include_descendants=include_descendants)
 
 
 def query_from_dict(raw: object) -> RegionQuery:
@@ -459,7 +498,9 @@ def query_from_dict(raw: object) -> RegionQuery:
             region_selection=_selection_from_dict(raw.get("region_selection")),
             laterality=raw.get("laterality", QueryLaterality.EITHER.value),
         )
-    raise RegionQueryValidationError(f"unsupported serialized query type: {node_type!r}")
+    raise RegionQueryValidationError(
+        f"unsupported serialized query type: {node_type!r}"
+    )
 
 
 def deserialize_query(payload: str | bytes | Mapping[str, object]) -> RegionQuery:
@@ -554,7 +595,9 @@ def _prepare_catalog(catalog: pd.DataFrame) -> pd.DataFrame:
         raise RegionQueryValidationError("neuron catalog file_id values cannot be null")
     result["file_id"] = result["file_id"].astype(str)
     if (result["file_id"] == "").any():
-        raise RegionQueryValidationError("neuron catalog file_id values cannot be empty")
+        raise RegionQueryValidationError(
+            "neuron catalog file_id values cannot be empty"
+        )
     if result["file_id"].duplicated().any():
         duplicates = sorted(
             result.loc[result["file_id"].duplicated(False), "file_id"].unique()
@@ -644,7 +687,9 @@ class RegionQueryEngine:
         self._metadata = inspection.metadata
         self._atlas = profile_atlas
         self._closure = build_hierarchy_closure(profile_atlas.structures)
-        self._known_region_ids = frozenset(int(value) for value in profile_atlas.structures)
+        self._known_region_ids = frozenset(
+            int(value) for value in profile_atlas.structures
+        )
         self._resolved_selection_cache: dict[RegionSelection, tuple[int, ...]] = {}
         self._sidecar_identity = _sidecar_sha256(sidecar_path)
 
@@ -784,9 +829,7 @@ class RegionQueryEngine:
         if isinstance(query, Not):
             child = self._compile(query.child)
             return _CompiledQuery(
-                sql=(
-                    "(SELECT file_id FROM query_scope EXCEPT " + child.sql + ")"
-                ),
+                sql=("(SELECT file_id FROM query_scope EXCEPT " + child.sql + ")"),
                 params=child.params,
             )
 
@@ -805,9 +848,7 @@ class RegionQueryEngine:
         if isinstance(query, NeuriteIntersects):
             region_ids = self._resolve_selection(query.region_selection)
             placeholders = self._region_placeholders(region_ids)
-            laterality_sql, laterality_params = self._laterality_sql(
-                query.laterality
-            )
+            laterality_sql, laterality_params = self._laterality_sql(query.laterality)
             return _CompiledQuery(
                 sql=(
                     f"(SELECT DISTINCT file_id FROM {self._profile_table} "
@@ -927,10 +968,9 @@ class RegionQueryEngine:
         missing_file_ids = tuple(
             frame.loc[~frame["has_catalog"], "file_id"].astype(str).tolist()
         )
-        rows = (
-            frame.loc[frame["has_catalog"], list(_STANDARD_RESULT_COLUMNS)]
-            .reset_index(drop=True)
-        )
+        rows = frame.loc[
+            frame["has_catalog"], list(_STANDARD_RESULT_COLUMNS)
+        ].reset_index(drop=True)
         metadata = RegionQueryExecutionMetadata(
             canonical_query=explanation.canonical_query,
             scope=resolved_scope,

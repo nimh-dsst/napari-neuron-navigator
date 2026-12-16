@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -46,16 +48,162 @@ class QueryCondition:
 
 
 @dataclass(frozen=True)
+class RegionNodeCondition:
+    """Direct node membership; resolved numeric IDs are the authority."""
+
+    region_ids: tuple[int, ...] = ()
+    node_types: tuple[int, ...] | None = (1,)
+    origin: str = "atlas"
+    selected_region_ids: tuple[int, ...] = ()
+    include_descendants: bool = True
+    atlas_identity: str = ""
+    key: str = ""
+    region_acronyms: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(
+            self, "region_ids", tuple(sorted(set(map(int, self.region_ids))))
+        )
+        object.__setattr__(
+            self,
+            "selected_region_ids",
+            tuple(sorted(set(map(int, self.selected_region_ids)))),
+        )
+        object.__setattr__(
+            self, "region_acronyms", tuple(sorted(set(map(str, self.region_acronyms))))
+        )
+        if self.node_types is not None:
+            object.__setattr__(
+                self, "node_types", tuple(sorted(set(map(int, self.node_types))))
+            )
+
+    def to_state(self):
+        return {
+            "kind": "region_nodes",
+            "region_ids": list(self.region_ids),
+            "node_types": None if self.node_types is None else list(self.node_types),
+            "origin": self.origin,
+            "selected_region_ids": list(self.selected_region_ids),
+            "include_descendants": self.include_descendants,
+            "atlas_identity": self.atlas_identity,
+            "key": self.key,
+            "region_acronyms": list(self.region_acronyms),
+        }
+
+
+@dataclass(frozen=True)
+class RegionalProfileCondition:
+    """One regional-profile predicate, encoded by the regional query codec."""
+
+    predicate: str
+    profile_identity: str = ""
+    key: str = ""
+    atlas_identity: str = ""
+    region_origin: str = "atlas"
+
+    def __post_init__(self):
+        object.__setattr__(
+            self,
+            "predicate",
+            json.dumps(
+                json.loads(self.predicate),
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ),
+        )
+
+    def to_state(self):
+        return {
+            "kind": "regional_profile",
+            "predicate": json.loads(self.predicate),
+            "profile_identity": self.profile_identity,
+            "key": self.key,
+            "atlas_identity": self.atlas_identity,
+            "region_origin": self.region_origin,
+        }
+
+
+@dataclass(frozen=True)
+class MaskMembershipCondition:
+    """Positive-voxel membership in a union of pinned mask revisions."""
+
+    mask_ids: tuple[str, ...] = ()
+    mask_revisions: tuple[str, ...] = ()
+    node_types: tuple[int, ...] | None = (1,)
+    exclude_source_neurons: bool = True
+    key: str = ""
+
+    def __post_init__(self):
+        object.__setattr__(self, "mask_ids", tuple(map(str, self.mask_ids)))
+        object.__setattr__(self, "mask_revisions", tuple(map(str, self.mask_revisions)))
+        if self.node_types is not None:
+            object.__setattr__(
+                self, "node_types", tuple(sorted(set(map(int, self.node_types))))
+            )
+
+    def to_state(self):
+        return {
+            "kind": "mask",
+            "mask_ids": list(self.mask_ids),
+            "mask_revisions": list(self.mask_revisions),
+            "node_types": None if self.node_types is None else list(self.node_types),
+            "exclude_source_neurons": self.exclude_source_neurons,
+            "key": self.key,
+        }
+
+
+SPATIAL_CONDITIONS = (
+    RegionNodeCondition,
+    RegionalProfileCondition,
+    MaskMembershipCondition,
+)
+
+
+def condition_identity(condition):
+    """Canonical definition, independent of editor placement and labels."""
+    raw = condition.to_state()
+    raw.pop("key", None)
+    return hashlib.sha256(
+        json.dumps(raw, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def walk_conditions(node):
+    if isinstance(node, QueryGroup):
+        for child in node.children:
+            yield from walk_conditions(child)
+    else:
+        yield node
+
+
+@dataclass(frozen=True)
 class QueryGroup:
     mode: str = "all"
-    children: tuple[QueryCondition | QueryGroup, ...] = ()
+    children: tuple[
+        QueryCondition
+        | RegionNodeCondition
+        | RegionalProfileCondition
+        | MaskMembershipCondition
+        | QueryGroup,
+        ...,
+    ] = ()
+    negated: bool = False
 
     def to_state(self):
         return {
             "kind": "group",
             "mode": self.mode,
             "children": [child.to_state() for child in self.children],
+            "negated": self.negated,
         }
+
+
+def _boolean(raw, name, default=False):
+    value = raw.get(name, default)
+    if not isinstance(value, bool):
+        raise NeuronQueryError(f"{name} must be true or false.")
+    return value
 
 
 def _node_from_state(raw, depth=0):
@@ -68,6 +216,35 @@ def _node_from_state(raw, depth=0):
         return QueryGroup(
             str(raw.get("mode", "all")),
             tuple(_node_from_state(child, depth + 1) for child in children),
+            _boolean(raw, "negated"),
+        )
+    kind = raw.get("kind")
+    if kind == "region_nodes":
+        return RegionNodeCondition(
+            tuple(raw.get("region_ids", ())),
+            None if raw.get("node_types") is None else tuple(raw["node_types"]),
+            str(raw.get("origin", "atlas")),
+            tuple(raw.get("selected_region_ids", ())),
+            _boolean(raw, "include_descendants", True),
+            str(raw.get("atlas_identity", "")),
+            str(raw.get("key", "")),
+            tuple(raw.get("region_acronyms", ())),
+        )
+    if kind == "regional_profile":
+        return RegionalProfileCondition(
+            json.dumps(raw["predicate"], sort_keys=True),
+            str(raw.get("profile_identity", "")),
+            str(raw.get("key", "")),
+            str(raw.get("atlas_identity", "")),
+            str(raw.get("region_origin", "atlas")),
+        )
+    if kind == "mask":
+        return MaskMembershipCondition(
+            tuple(raw.get("mask_ids", ())),
+            tuple(raw.get("mask_revisions", ())),
+            None if raw.get("node_types") is None else tuple(raw["node_types"]),
+            _boolean(raw, "exclude_source_neurons", True),
+            str(raw.get("key", "")),
         )
     if raw.get("kind") != "condition":
         raise NeuronQueryError("Unsupported query node.")
@@ -95,7 +272,7 @@ class NeuronQuery:
 
     def to_state(self):
         return {
-            "version": 2,
+            "version": 3,
             "root": self.root.to_state(),
             "text": self.text,
             "search_field": self.search_field,
@@ -106,7 +283,7 @@ class NeuronQuery:
     def from_state(cls, raw):
         if raw is None:
             return cls()
-        if not isinstance(raw, Mapping) or raw.get("version") not in (1, 2):
+        if not isinstance(raw, Mapping) or raw.get("version") not in (1, 2, 3):
             raise NeuronQueryError("Unsupported neuron query version.")
         root = _node_from_state(raw.get("root"))
         if not isinstance(root, QueryGroup):
@@ -129,7 +306,7 @@ class NeuronQuery:
         """Replace a named integration condition without hidden filter state."""
 
         def remove(node):
-            if isinstance(node, QueryCondition):
+            if not isinstance(node, QueryGroup):
                 return None if node.key == key else node
             return QueryGroup(
                 node.mode,
@@ -138,6 +315,7 @@ class NeuronQuery:
                     for child in node.children
                     if (updated := remove(child)) is not None
                 ),
+                node.negated,
             )
 
         root = remove(self.root)
@@ -153,15 +331,43 @@ class NeuronQuery:
     def description(self, context=None):
         def describe(node):
             if isinstance(node, QueryGroup):
-                return (
+                description = (
                     "("
                     + (" AND " if node.mode == "all" else " OR ").join(
                         describe(c) for c in node.children
                     )
                     + ")"
                     if node.children
-                    else "All neurons in Data"
+                    else "All neurons in scope"
                 )
+                return f"NOT {description}" if node.negated else description
+            if isinstance(node, RegionNodeCondition):
+                types = (
+                    "all node types"
+                    if node.node_types is None
+                    else ", ".join(
+                        "axon-typed" if t == 2 else "soma" if t == 1 else str(t)
+                        for t in node.node_types
+                    )
+                    or "no node types"
+                )
+                return (
+                    f"{node.origin.title()} regions {list(node.region_ids)} ({types})"
+                )
+            if isinstance(node, MaskMembershipCondition):
+                return f"Mask membership {list(node.mask_ids)}" + (
+                    " (exclude source neurons)" if node.exclude_source_neurons else ""
+                )
+            if isinstance(node, RegionalProfileCondition):
+                from .analysis.region_query import (
+                    deserialize_query,
+                    format_region_query,
+                )
+
+                try:
+                    return format_region_query(deserialize_query(node.predicate))
+                except (ValueError, TypeError, KeyError):
+                    return "Unfinished regional-profile condition"
             source_name = node.description or node.source_id
             if context is not None and node.field == "cluster":
                 assignment = _get(context.assignments, node.source_id)
@@ -225,6 +431,7 @@ class QueryContext:
     sets: Any = None
     metadata: Mapping = field(default_factory=dict)
     source_id: str | None = None
+    spatial_memberships: Mapping = field(default_factory=dict)
 
 
 _OPERATORS = {
@@ -291,13 +498,22 @@ class QueryEvaluator:
             if item is None:
                 raise NeuronQueryError(f"Missing neuron set: {identity}")
             recipe = getattr(item, "recipe", None)
-            if recipe and self.context.source_id and recipe["source_id"] != self.context.source_id:
-                raise NeuronQueryError("This set belongs to another Parquet source. Recall it to restore its original context.")
+            if (
+                recipe
+                and self.context.source_id
+                and recipe["source_id"] != self.context.source_id
+            ):
+                raise NeuronQueryError(
+                    "This set belongs to another Parquet source. Recall it to restore its original context."
+                )
             self._stack.add(identity)
             try:
                 pinned = getattr(item, "members", None)
-                self._sets[identity] = (frozenset(pinned) & self.universe if pinned is not None
-                                        else self.evaluate(item.query))
+                self._sets[identity] = (
+                    frozenset(pinned) & self.universe
+                    if pinned is not None
+                    else self.evaluate(item.query)
+                )
             finally:
                 self._stack.remove(identity)
         return self._sets[identity]
@@ -384,19 +600,31 @@ class QueryEvaluator:
             matched = values & self.universe
         return self.universe - matched if op == "not_in" else frozenset(matched)
 
-    def _node(self, node):
+    def _node(self, node, *, root=False):
+        if isinstance(node, SPATIAL_CONDITIONS):
+            identity = condition_identity(node)
+            if identity not in self.context.spatial_memberships:
+                raise NeuronQueryError(
+                    "Spatial conditions must be run in Query before filtering Data."
+                )
+            return frozenset(self.context.spatial_memberships[identity]) & self.universe
         if isinstance(node, QueryCondition):
             return self._condition(node)
         if node.mode not in {"all", "any"}:
             raise NeuronQueryError(f"Unsupported query group: {node.mode}")
         # Evaluate all branches, including branches whose result cannot change
         # membership, so an OR never hides an unresolved saved reference.
+        if not node.children:
+            if root:
+                return self.universe
+            raise NeuronQueryError("An empty nested query group is unfinished.")
         children = [self._node(c) for c in node.children]
-        return (
+        matched = (
             frozenset.intersection(self.universe, *children)
             if node.mode == "all"
             else frozenset().union(*children)
         )
+        return self.universe - matched if node.negated else matched
 
     def evaluate(self, query):
         if query.search_field not in SEARCH_FIELDS:
@@ -407,7 +635,7 @@ class QueryEvaluator:
                 pattern = re.compile(query.text, re.IGNORECASE)
             except (re.error, OverflowError) as exc:
                 raise NeuronQueryError(f"Invalid regular expression: {exc}") from exc
-        matched = self._node(query.root)
+        matched = self._node(query.root, root=True)
         if not query.root.children and query.root.mode in {"all", "any"}:
             matched = self.universe
         if not query.text or (not query.search_regex and not query.text.strip()):

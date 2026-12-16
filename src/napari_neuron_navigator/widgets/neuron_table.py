@@ -224,6 +224,7 @@ class NeuronTableWidget(QWidget):
         self._query_metadata = {}
         self._deleted_tags_undo = {}
         self.neuron_sets = NeuronSetStore()
+        self.active_set_reference = None
         self._setup_ui()
         # Batch row/cell notifications so loading a large cohort rebuilds the
         # annotation catalog once, after the bulk update reaches the event loop.
@@ -237,6 +238,10 @@ class NeuronTableWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
+        self.active_set_label = QLabel("No saved set selected")
+        self.active_set_label.setWordWrap(True)
+        layout.addWidget(self.active_set_label)
+
         self.query_editor = NeuronQueryWidget(self)
         self.query_editor.query_changed.connect(self.set_query)
         layout.addWidget(self.query_editor)
@@ -247,6 +252,9 @@ class NeuronTableWidget(QWidget):
         self.columns_combo = MultiSelect("Columns")
         self.columns_combo.selection_changed.connect(self._columns_changed)
         column_row.addWidget(self.columns_combo)
+        self.apply_filter_button = QPushButton("Apply Filter / Create Set")
+        self.apply_filter_button.clicked.connect(lambda: self.commit_filter())
+        column_row.addWidget(self.apply_filter_button)
         layout.addLayout(column_row)
         self._no_columns_label = QLabel(
             "No columns selected. Choose columns to display."
@@ -553,7 +561,11 @@ class NeuronTableWidget(QWidget):
 
     def query_context(self):
         workflow = self.__dict__.get("_workflow")
-        source_id = workflow.store.data["active_source"] if workflow and workflow.store else None
+        source_id = (
+            workflow.store.data["active_source"]
+            if workflow and workflow.store
+            else None
+        )
         return QueryContext(
             self._entries,
             self.__dict__.get("_assignment_store"),
@@ -1108,11 +1120,16 @@ class NeuronTableWidget(QWidget):
             known_columns=sorted(self._known_column_keys),
             metadata=self._query_metadata,
         )
+        state["active_set"] = self.__dict__.get("active_set_reference")
         workflow = self.__dict__.get("_workflow")
         if workflow and workflow.store:
-            state["provenance"] = {"version": 1, "project_id": workflow.store.project_id,
-                                   "source_id": workflow.store.data["active_source"],
-                                   "head": workflow.store.head, "annotation_ref": workflow.annotation_ref}
+            state["provenance"] = {
+                "version": 1,
+                "project_id": workflow.store.project_id,
+                "source_id": workflow.store.data["active_source"],
+                "head": workflow.store.head,
+                "annotation_ref": workflow.annotation_ref,
+            }
         return state
 
     def assignment_state(self) -> dict[str, object]:
@@ -1128,6 +1145,17 @@ class NeuronTableWidget(QWidget):
         incoming_sets.load_state(state.get("neuron_sets", {}))
         self._reset_tag_actions()
         self.neuron_sets = incoming_sets
+        self.active_set_reference = state.get("active_set")
+        item = (
+            self.neuron_sets.get(self.active_set_reference["set_id"])
+            if self.active_set_reference
+            else None
+        )
+        self.active_set_label.setText(
+            f"Set: {item.name} · {len(item.members):,} neurons · revision {self.active_set_reference['revision'][:10]}"
+            if item
+            else "No saved set selected"
+        )
         self._query_metadata = dict(state.get("neuron_metadata", {}))
         self._load_assignment_state(state, entries)
         if columns is not None:
@@ -1569,6 +1597,29 @@ class NeuronTableWidget(QWidget):
             self.selection_changed.emit(after)
         self._update_tag_action_controls()
 
+    def commit_filter(self, name=""):
+        """Commit metadata preview against every member of the active set."""
+        from ..analysis.compound_query import CompoundQueryResult
+
+        workflow = self.__dict__.get("_workflow")
+        try:
+            if workflow is None:
+                raise ValueError("Open a project and select a saved set first.")
+            self.flush_query_edits()
+            request = workflow.capture_query_request(
+                self.query(), selected_set=True, name=name
+            )
+            members = tuple(
+                sorted(QueryEvaluator(self.query_context()).evaluate(self.query()))
+            )
+            result = CompoundQueryResult(members, None, request.to_state(), {}, 0.0)
+            item = workflow.publish_query_set(request, result)
+            workflow.select_saved_set(item)
+            return item
+        except ValueError as exc:
+            self._filter_summary_label.setText(str(exc))
+            return None
+
     def _cluster_tag_source(self) -> tuple[str, dict[object, int | None]]:
         """Read the chosen column by assignment identity, independently of the active run."""
         assignment_id = self.cluster_tag_column_combo.currentData()
@@ -1654,10 +1705,23 @@ class NeuronTableWidget(QWidget):
     def _cluster_tag_origin(self):
         name, labels = self._cluster_tag_source()
         selected = set(self.cluster_tag_selector.selected_tags())
-        return {"origin": {"kind": "cluster_tags", "assignment_id": self.cluster_tag_column_combo.currentData(),
-                           "run_name": name, "cluster_ids": sorted({int(label) for label in labels.values() if label is not None and f"Cluster {label}" in selected}),
-                           "scope": self.tag_action_scope.currentData(), "file_ids": list(map(str, self._tag_action_file_ids())),
-                           "template": "{name}: Cluster {cluster}"}}
+        return {
+            "origin": {
+                "kind": "cluster_tags",
+                "assignment_id": self.cluster_tag_column_combo.currentData(),
+                "run_name": name,
+                "cluster_ids": sorted(
+                    {
+                        int(label)
+                        for label in labels.values()
+                        if label is not None and f"Cluster {label}" in selected
+                    }
+                ),
+                "scope": self.tag_action_scope.currentData(),
+                "file_ids": list(map(str, self._tag_action_file_ids())),
+                "template": "{name}: Cluster {cluster}",
+            }
+        }
 
     @project_change("annotations.cluster_tags", lambda self: self._cluster_tag_origin())
     def _tag_cluster_members(self) -> None:

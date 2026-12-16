@@ -25,6 +25,7 @@ from napari_neuron_navigator.neuron_query import (
     QueryContext,
     QueryEvaluator,
     QueryGroup,
+    RegionNodeCondition,
 )
 from napari_neuron_navigator.neuron_state import NeuronEntry, NeuronMetadataUpdate
 from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
@@ -92,13 +93,29 @@ def main():
     )
     selector.select_region_by_id(identifier)
     selector.set_include_children_enabled(True)
-    owner._query_neurons_by_region(soma_only=True)
+    owner._query_panel.editor.set_query(
+        NeuronQuery(
+            QueryGroup(
+                "all",
+                (
+                    RegionNodeCondition(
+                        tuple(selector.get_selected_ids(True)),
+                        (1,),
+                        selected_region_ids=(identifier,),
+                        region_acronyms=tuple(selector.get_query_acronyms()),
+                    ),
+                ),
+            )
+        )
+    )
+    owner._query_panel.run_button.click()
+    wait(lambda: owner._query_panel.thread is None)
     table = owner._neuron_table
     report["region_neurons"] = len(table.file_ids())
     print(f"Region cohort: {len(table.file_ids())} neurons", flush=True)
     assert len(table.file_ids()) >= 20, owner._regions_status_label.text()
     analysis = owner._analysis_tab
-    analysis._cluster_region_scope_combo.setCurrentText("Current Table")
+    analysis._cluster_region_scope_combo.setCurrentText("All Set Members")
     analysis._clustering_method_combo.setCurrentText("Soma Location")
     analysis._algorithm_combo.setCurrentText("Hierarchical")
     analysis._method_combo.setCurrentText("ward")
@@ -172,7 +189,7 @@ def main():
     panel = table._sets_panel
     panel.name_edit.setText("MOs saved refinement")
     panel.create_button.click()
-    item = table.neuron_sets.sets()[0]
+    item = owner._workflow.active_set()
     assert item.members == expected
     report["set_members"] = len(expected)
     report["set_file_ids"] = list(expected)
@@ -181,6 +198,7 @@ def main():
     table.apply_metadata_updates(
         {expected[0]: NeuronMetadataUpdate(tags=("working edit after set save",))}
     )
+    working_step = owner._workflow.store.head
     owner._save_current_project()
 
     # Time the query engine over the full canonical catalog, independent of the
@@ -230,8 +248,29 @@ def main():
     wait(lambda: owner._project_task is None)
     assert owner._workflow.store is not None, owner._recipe_status.text()
     restored = owner._neuron_table.neuron_sets.get(item.set_id)
+    owner._recall_recipe_set(restored)
+    assert (
+        "working edit after set save" in owner._neuron_table._entries[expected[0]].tags
+    )
     started = time.perf_counter()
-    owner._recall_recipe_set(restored, rebuild=True)
+    owner._confirm_historical_regeneration = lambda _binding: True
+    restored_panel = owner._neuron_table._sets_panel
+    restored_panel.refresh()
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QPushButton
+
+    for row in range(restored_panel.summary_table.rowCount()):
+        if (
+            restored_panel.summary_table.item(row, 0).data(Qt.UserRole)
+            == restored.set_id
+        ):
+            restored_panel.summary_table.selectRow(row)
+            break
+    next(
+        button
+        for button in restored_panel.findChildren(QPushButton)
+        if button.text().startswith("Regenerate Set")
+    ).click()
     wait(lambda: owner._project_task is None)
     assert tuple(sorted(owner._neuron_table.displayed_file_ids())) == expected, (
         owner._recipe_status.text()
@@ -241,7 +280,9 @@ def main():
         "working edit after set save"
         not in owner._neuron_table._entries[expected[0]].tags
     )
-    owner._return_working_btn.click()
+    owner._regenerate_history_point(
+        owner._workflow.store.data["operations"][working_step]
+    )
     wait(lambda: owner._project_task is None)
     assert (
         "working edit after set save" in owner._neuron_table._entries[expected[0]].tags

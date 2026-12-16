@@ -844,7 +844,9 @@ def test_widget_startup_schedules_cached_template_autoload_without_atlas_load(
         atlas_factory,
     )
     monkeypatch.setattr(NeuronViewerWidget, "_setup_ui", lambda self: None)
-    monkeypatch.setattr(NeuronViewerWidget, "_initialize_recipe_project", lambda self: None)
+    monkeypatch.setattr(
+        NeuronViewerWidget, "_initialize_recipe_project", lambda self: None
+    )
     monkeypatch.setattr(
         NeuronViewerWidget,
         "_connect_layer_events",
@@ -1688,6 +1690,22 @@ def test_reference_template_checkbox_defaults_to_lazy_load(
             self.word_wrap = bool(enabled)
 
     globals_dict = NeuronViewerWidget._setup_reference_tab.__globals__
+
+    class _ContainerStub(_FakeWidget):
+        def setWidgetResizable(self, *_):
+            pass
+
+        def setWidget(self, *_):
+            pass
+
+        def addWidget(self, *_):
+            pass
+
+        def setCurrentIndex(self, *_):
+            pass
+
+    monkeypatch.setitem(globals_dict, "QScrollArea", _ContainerStub)
+    monkeypatch.setitem(globals_dict, "QStackedWidget", _ContainerStub)
     monkeypatch.setitem(globals_dict, "QVBoxLayout", _Layout)
     monkeypatch.setitem(globals_dict, "QHBoxLayout", _Layout)
     monkeypatch.setitem(globals_dict, "QGroupBox", _FakeWidget)
@@ -1696,6 +1714,16 @@ def test_reference_template_checkbox_defaults_to_lazy_load(
     monkeypatch.setitem(globals_dict, "QSlider", _SliderStub)
 
     widget = NeuronViewerWidget.__new__(NeuronViewerWidget)
+    widget._region_query_source_combo = types.SimpleNamespace(
+        removeItem=lambda *_: None, currentIndexChanged=_SignalStub()
+    )
+    widget._whole_parquet_region_selector = types.SimpleNamespace(
+        selection_changed=_SignalStub()
+    )
+    widget._whole_parquet_custom_region_selector = types.SimpleNamespace(
+        selection_changed=_SignalStub()
+    )
+    widget._region_appearance_section = _FakeWidget()
     widget._toggle_template = lambda _state: None
     widget._update_template_opacity = lambda _value: None
     widget._toggle_outline = lambda _state: None

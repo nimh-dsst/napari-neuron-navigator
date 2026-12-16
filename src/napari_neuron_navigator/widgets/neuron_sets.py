@@ -30,9 +30,9 @@ class NeuronSetsWidget(QWidget):
         self.table = table
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Sets save an immutable recipe revision: source Parquet, cohort queries, "
-            "annotations, clustering and final query. Recall restores that version; "
-            "Rebuild from Source reruns and verifies its computations."
+            "Recall Set loads its neurons and keeps current tags, notes, and clustering. "
+            "Regenerate Set replays historical inputs and destructively restores historical annotations. "
+            "Membership edits and set operations automatically save new sets."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -40,15 +40,17 @@ class NeuronSetsWidget(QWidget):
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Set name")
         row.addWidget(self.name_edit)
-        self.create_button = QPushButton("Create Set from Query")
+        self.create_button = QPushButton("Create New Set")
         self.create_button.clicked.connect(self.create_set)
         row.addWidget(self.create_button)
         layout.addLayout(row)
         self.summary_table = QTableWidget(0, 4)
-        self.summary_table.setHorizontalHeaderLabels(["Set", "Neurons", "Saved query", "Verification"])
+        self.summary_table.setHorizontalHeaderLabels(
+            ["Set", "Neurons", "Saved query", "Verification"]
+        )
         self.summary_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.summary_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.summary_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.summary_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.summary_table.horizontalHeader().setSectionResizeMode(
             2, QHeaderView.Stretch
         )
@@ -61,7 +63,8 @@ class NeuronSetsWidget(QWidget):
         for title, callback in (
             ("Recall Set", self.recall_set),
             ("View Provenance", self.view_provenance),
-            ("Rebuild from Source", self.rebuild_set),
+            ("Regenerate Set — Restore Historical Annotations", self.rebuild_set),
+            ("Visualize Set Lineage", self.visualize_lineage),
         ):
             button = QPushButton(title)
             button.clicked.connect(callback)
@@ -71,7 +74,7 @@ class NeuronSetsWidget(QWidget):
             ("Show Members", self.show_members),
             ("Load Query", self.load_rule),
             ("Create Set Heatmap", self.create_heatmap),
-            ("Update Set from Query", self.update_set),
+            ("Rename Set…", self.rename_set),
             ("Delete Set", self.delete_set),
         )
         for group in (actions[:3], actions[3:]):
@@ -81,6 +84,16 @@ class NeuronSetsWidget(QWidget):
                 button.clicked.connect(callback)
                 row.addWidget(button)
             layout.addLayout(row)
+        row = QHBoxLayout()
+        for title, callback in [
+            ("Union Sets / Create Set", lambda: self.combine_sets("union")),
+            ("Intersect Sets / Create Set", lambda: self.combine_sets("intersection")),
+            ("Add Neurons / Create Child Set", self.add_neurons),
+        ]:
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            row.addWidget(button)
+        layout.addLayout(row)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -118,7 +131,11 @@ class NeuronSetsWidget(QWidget):
                 if item.recipe and not item.recipe.get("history_complete", True):
                     status = "Incomplete history"
                 elif item.recipe and workflow and workflow.store:
-                    status = workflow.store.recipe_status(item.recipe["operation_id"]).replace("_", " ").capitalize()
+                    status = (
+                        workflow.store.recipe_status(item.recipe["operation_id"])
+                        .replace("_", " ")
+                        .capitalize()
+                    )
                 self.summary_table.setItem(row, 3, QTableWidgetItem(status))
                 name = QTableWidgetItem(item.name)
                 name.setToolTip(item.name)
@@ -150,6 +167,16 @@ class NeuronSetsWidget(QWidget):
         try:
             self.table.flush_query_edits()
             workflow = self.table.__dict__.get("_workflow")
+            if workflow and workflow.store:
+                item = self.table.commit_filter(self.name_edit.text().strip())
+                if item is None:
+                    self.status.setText(
+                        "Select a saved set and a valid metadata filter before creating a new set."
+                    )
+                    return
+                self.changed.emit()
+                self.status.setText(f"Saved new set {item.name!r}.")
+                return
             save = (
                 workflow.save_set
                 if workflow
@@ -192,17 +219,83 @@ class NeuronSetsWidget(QWidget):
     def create_set(self):
         self._save()
 
-    def update_set(self):
-        if self.selected_id():
-            self._save(self.selected_id())
-        else:
-            self.status.setText("Select a set to update.")
+    def rename_set(self):
+        from qtpy.QtWidgets import QInputDialog
+
+        item = self._definition(self.selected_id())
+        if item:
+            name, accepted = QInputDialog.getText(
+                self, "Rename Set", "Set name:", text=item.name
+            )
+            if accepted:
+                try:
+                    self.table._workflow.rename_saved_set(item, name)
+                    self.changed.emit()
+                except ValueError as exc:
+                    self.status.setText(str(exc))
+
+    def visualize_lineage(self):
+        item = self._definition(self.selected_id())
+        owner = self.table.__dict__.get("_recipe_owner")
+        if owner:
+            owner._show_provenance(
+                item.recipe if item else None, history=True, lineage_set=item
+            )
+
+    def combine_sets(self, operation):
+        identities = {
+            self.summary_table.item(index.row(), 0).data(Qt.UserRole)
+            for index in self.summary_table.selectionModel().selectedRows()
+        }
+        try:
+            flow = self.table._workflow
+            items = [self._definition(identity) for identity in identities]
+            result = flow.combine_saved_sets(items, operation=operation)
+            flow.select_saved_set(result)
+            self.changed.emit()
+        except (ValueError, AttributeError) as exc:
+            self.status.setText(str(exc))
+
+    def add_neurons(self):
+        from ..db import NeuronDatabase
+        from .neuron_picker import NeuronPickerDialog
+
+        item = self._definition(self.selected_id())
+        owner = self.table.__dict__.get("_recipe_owner")
+        if item is None or owner is None:
+            self.status.setText("Select a saved set first.")
+            return
+        flow = self.table._workflow
+        path = flow.store.data["sources"][item.recipe["source_id"]]["path"]
+
+        def read_catalog(_progress, cancelled):
+            with NeuronDatabase(path) as database:
+                return database.get_neuron_catalog()
+
+        def choose(catalog):
+            dialog = NeuronPickerDialog(catalog, self)
+            if dialog.exec() == dialog.Accepted:
+                try:
+                    result = flow.edit_set_members(
+                        item, dialog.selected_file_ids(), operation="add"
+                    )
+                    flow.select_saved_set(result)
+                    self.changed.emit()
+                except ValueError as exc:
+                    self.status.setText(str(exc))
+
+        owner._run_recipe_task("Reading source neuron catalog", read_catalog, choose)
 
     def delete_set(self):
         if self.selected_id():
             workflow = self.table.__dict__.get("_workflow")
             if workflow:
                 try:
+                    active = workflow.active_set()
+                    if active and active.set_id == self.selected_id():
+                        raise ValueError(
+                            "Recall another saved set before deleting the set displayed in Data."
+                        )
                     with workflow.change("set.delete", {"set_id": self.selected_id()}):
                         self.table.neuron_sets.remove(self.selected_id())
                 except ValueError as exc:
@@ -244,9 +337,22 @@ class NeuronSetsWidget(QWidget):
     def load_rule(self):
         item = self._definition(self.selected_id())
         if item:
-            self.table.set_annotation_rule(item.rule)
+            owner = self.table.__dict__.get("_recipe_owner")
+            if owner:
+                owner._query_panel.editor.set_query(item.rule, emit=True)
+                for index in range(owner._tabs.count()):
+                    if owner._tabs.tabText(index) == "Query":
+                        owner._tabs.setCurrentIndex(index)
+                owner._query_panel.status.setText(
+                    "Loaded query. Run Query uses current annotations and saves a new set."
+                )
+            else:
+                self.table.set_annotation_rule(item.rule)
 
     def show_members(self):
+        if self.table.__dict__.get("_workflow"):
+            self.recall_set()
+            return
         item = self._definition(self.selected_id())
         if item:
             workflow = self.table.__dict__.get("_workflow")
@@ -266,6 +372,11 @@ class NeuronSetsWidget(QWidget):
         item = self._definition(self.selected_id())
         if item is None:
             self.status.setText("Select a set first.")
+            return
+        if item.members is not None:
+            self.heatmap_requested.emit(
+                {**item.to_state(), "file_ids": list(item.members)}
+            )
             return
         try:
             context = self.table.query_context()

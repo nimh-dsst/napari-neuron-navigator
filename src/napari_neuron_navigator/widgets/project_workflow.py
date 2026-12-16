@@ -69,9 +69,6 @@ class ProjectWidgetMixin:
         row.addWidget(self._locate_recipe_source_btn)
         box.addLayout(row)
         row = QHBoxLayout()
-        self._return_working_btn = QPushButton("Return to Working Table")
-        self._return_working_btn.clicked.connect(self._return_to_working_table)
-        row.addWidget(self._return_working_btn)
         self._recipe_history_btn = QPushButton("Project History")
         self._recipe_history_btn.clicked.connect(
             lambda: self._show_provenance(history=True)
@@ -114,12 +111,21 @@ class ProjectWidgetMixin:
             self._restore_recipe_state,
             notify=self._recipe_notification,
             flush_inputs=self._neuron_table.flush_query_edits,
+            active_set_reference=lambda: self._neuron_table.active_set_reference,
         )
         self._neuron_table._workflow = self._workflow
         self._neuron_table._recipe_owner = self
         self._analysis_tab._workflow = self._workflow
+        self._analysis_tab._recipe_owner = self
+        scope = self._analysis_tab._cluster_region_scope_combo
+        scope.removeItem(scope.findData("whole"))
+        scope.setItemText(scope.findData("current"), "All Set Members")
         self._regional_clustering._workflow = self._workflow
+        self._regional_clustering._recipe_owner = self
+        self._regional_clustering.scope.setItemText(0, "All Set Members")
+        self._region_report.cohort_combo.setItemText(0, "All Set Members")
         self._search_tab._workflow = self._workflow
+        self._search_tab._recipe_owner = self
         self._update_recipe_gates()
 
     def _heatmap_rebuild_recipe(self, volume, file_ids):
@@ -316,6 +322,9 @@ class ProjectWidgetMixin:
             and self._project_task is None
         )
         source_ready = ready and bool(store.data["active_source"])
+        query_panel = getattr(self, "_query_panel", None)
+        if query_panel:
+            query_panel._validate_draft()
         self._rebuild_project_layers_btn.setEnabled(source_ready)
         self._source_load_btn.setEnabled(ready)
         self._neuron_table.setEnabled(source_ready)
@@ -338,9 +347,6 @@ class ProjectWidgetMixin:
         self._save_project_as_btn.setEnabled(ready)
         self._provenance_btn.setEnabled(store is not None)
         self._recipe_history_btn.setEnabled(store is not None)
-        self._return_working_btn.setEnabled(
-            bool(store and store.data.get("return_context")) and ready
-        )
         self._locate_recipe_source_btn.setEnabled(
             bool(store and store.data["active_source"])
             and not pending
@@ -669,9 +675,11 @@ class ProjectWidgetMixin:
         layers.extend(
             item
             for item in self._recipe_pending_layers
-            if (item["metadata"]["metadata"].get("layer_uuid") not in identities
+            if (
+                item["metadata"]["metadata"].get("layer_uuid") not in identities
                 if item["metadata"]["metadata"].get("layer_uuid")
-                else item["metadata"]["name"] not in names)
+                else item["metadata"]["name"] not in names
+            )
         )
         store.save_interface(
             {
@@ -680,6 +688,9 @@ class ProjectWidgetMixin:
                 "region_appearance": self._region_appearance_store().to_palette_dict(),
                 "comparison_board": self._comparison_state_payload(),
                 "flatmap_cache": self._flatmap_tab.active_cache_reference(),
+                "query_draft": self._query_panel.export_state(),
+                "reference_selection": self._capture_reference_selection().to_state(),
+                "set_lineage_view": getattr(self, "_set_lineage_view_state", {}),
             }
         )
 
@@ -694,6 +705,15 @@ class ProjectWidgetMixin:
                 store, self._neuron_table.export_state(), atlas=self._atlas
             )
         state = prepared.interface
+        if state.get("query_draft"):
+            self._query_panel.restore_state(state["query_draft"])
+        from ..reference_selection import ReferenceSelectionState
+
+        self._reference_selection_state = ReferenceSelectionState.from_state(
+            state.get("reference_selection")
+        )
+        self._restore_reference_selection()
+        self._set_lineage_view_state = state.get("set_lineage_view", {})
         self._recipe_pending_layers = prepared.pending
         self._restore_project_layers(SimpleNamespace(layers=prepared.layers))
         self._refresh_selected_neuron_heatmap_dependents()
@@ -818,6 +838,15 @@ class ProjectWidgetMixin:
         thread.start()
 
     def _recall_recipe_set(self, item, *, rebuild=False, revision=None):
+        if not rebuild:
+            try:
+                self._workflow.select_saved_set(item)
+                self._recipe_notification(
+                    f"Loaded {item.name}. Current annotations maintained."
+                )
+            except ValueError as exc:
+                self._recipe_notification(str(exc))
+            return
         binding = (
             {**revision["recipe"], "members": revision["members"]}
             if revision
@@ -829,6 +858,8 @@ class ProjectWidgetMixin:
             )
             return
         store = self._workflow.store
+        if not self._confirm_historical_regeneration(binding):
+            return
         source = binding["source_id"]
         registered = store.data["sources"].get(source)
         if registered and not Path(registered["path"]).is_file():
@@ -848,7 +879,7 @@ class ProjectWidgetMixin:
         def publish(state):
             engine = execution["engine"]
             try:
-                self._publish_recipe_state(state, binding)
+                self._publish_recipe_state(state, binding, kind="project.regenerate")
             except Exception as exc:
                 store.finish_replay(
                     engine.last_run_id,
@@ -880,6 +911,96 @@ class ProjectWidgetMixin:
                 else None
             ),
         )
+
+    def _confirm_historical_regeneration(self, binding):
+        from qtpy.QtWidgets import QMessageBox
+
+        operation = self._workflow.store.data["operations"].get(
+            binding["operation_id"], {}
+        )
+        source = self._workflow.store.data["sources"].get(binding["source_id"], {})
+        answer = QMessageBox.warning(
+            self,
+            "Destructive Historical Regeneration",
+            f"Regenerate to {operation.get('kind', 'recorded step')} at {operation.get('finished_at', 'the recorded time')}?\n\n"
+            f"Source: {Path(source.get('path', binding['source_id'])).name}\n\n"
+            "This replaces current tags, notes, and clustering assignments across this source with their historical values. "
+            "Annotations added after this point will be removed from the working state.\n\n"
+            "Recall Set and Run Query keep current annotations. Regeneration restores old annotations after verification.",
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        return answer == QMessageBox.Yes
+
+    def _regenerate_history_point(self, operation):
+        binding = {
+            "version": 1,
+            "project_id": self._workflow.store.project_id,
+            "source_id": operation["source_id"],
+            "operation_id": operation["id"],
+        }
+        if operation.get("status") != "completed":
+            self._recipe_notification(
+                "Choose a completed recorded step; unfinished executions have no committed state to restore."
+            )
+            return
+        if not self._confirm_historical_regeneration(binding):
+            return
+
+        def replay(progress, cancelled):
+            return RecipeReplay(
+                self._workflow.store,
+                atlas=self._atlas,
+                progress=progress,
+                cancel_check=cancelled,
+            ).recall(binding, rebuild=True)
+
+        self._run_recipe_task(
+            "Regenerate to Point — Replace Current Annotations",
+            replay,
+            lambda state: self._publish_recipe_state(
+                state, binding, kind="project.regenerate"
+            ),
+        )
+
+    def _prepare_set_clustering(self, widget, worker):
+        from qtpy.QtWidgets import QMessageBox
+
+        from ..provenance_workflow import bind_worker_members, worker_member_ids
+
+        flow = self._workflow
+        parent = flow.active_set()
+        if parent is None:
+            raise ProvenanceError("Select a saved set before clustering.")
+        query = self._neuron_table.query()
+        scope = getattr(widget, "_selected_cluster_region_scope", lambda: "")()
+        if scope == "selected" or not query.root.children and not query.text:
+            return
+        choice = QMessageBox(self)
+        choice.setWindowTitle("Choose Clustering Population")
+        displayed = self._neuron_table.displayed_file_ids()
+        choice.setText(
+            f"A filter preview is active. Cluster all {len(parent.members):,} set members or the {len(displayed):,} displayed matches? Displayed matches will first be saved as a child set."
+        )
+        all_members = choice.addButton("All Set Members", QMessageBox.AcceptRole)
+        displayed_members = choice.addButton(
+            "Displayed Matches / Create Child Set", QMessageBox.ActionRole
+        )
+        choice.addButton(QMessageBox.Cancel)
+        choice.exec()
+        if choice.clickedButton() == displayed_members:
+            previous = worker_member_ids(worker)
+            child = self._neuron_table.commit_filter()
+            if child is None:
+                raise ProvenanceError("The filter could not be committed.")
+            ids = (
+                set(child.members)
+                if previous is None
+                else set(map(str, previous)) & set(child.members)
+            )
+            bind_worker_members(worker, sorted(ids))
+        elif choice.clickedButton() != all_members:
+            raise ProvenanceError("Clustering cancelled before computation.")
 
     def _capture_recipe_context(self):
         return {
@@ -971,16 +1092,18 @@ class ProjectWidgetMixin:
 
         self._run_recipe_task("Return to Working Table", verify, publish)
 
-    def _show_provenance(self, binding=None, *, history=False):
+    def _show_provenance(self, binding=None, *, history=False, lineage_set=None):
         import json
 
         from qtpy.QtCore import Qt
         from qtpy.QtWidgets import (
             QDialog,
             QDialogButtonBox,
+            QTabWidget,
             QTextEdit,
             QTreeWidget,
             QTreeWidgetItem,
+            QWidget,
         )
 
         try:
@@ -1001,6 +1124,11 @@ class ProjectWidgetMixin:
         dialog.setWindowTitle("Project History" if history else "Data provenance")
         dialog.resize(1000, 650)
         layout = QVBoxLayout(dialog)
+        tabs = QTabWidget()
+        layout.addWidget(tabs)
+        history_page = QWidget()
+        history_layout = QVBoxLayout(history_page)
+        tabs.addTab(history_page, "History / Details")
         tree = QTreeWidget()
         tree.setHeaderLabels(["Step", "Input neurons", "Output neurons", "Status"])
 
@@ -1041,7 +1169,7 @@ class ProjectWidgetMixin:
                     node.setData(0, Qt.UserRole, step)
                     parent.addChild(node)
         tree.setColumnWidth(0, 380)
-        layout.addWidget(tree, 2)
+        history_layout.addWidget(tree, 2)
         editor = QTextEdit()
         editor.setReadOnly(True)
         tree.currentItemChanged.connect(
@@ -1055,10 +1183,67 @@ class ProjectWidgetMixin:
                 else None
             )
         )
-        layout.addWidget(editor, 1)
+        history_layout.addWidget(editor, 1)
+        regenerate = QPushButton(
+            "Regenerate to This Point — Replace Current Annotations"
+        )
+        regenerate.setToolTip(
+            "Destructively restore source-wide tags, notes, and clustering assignments to the selected recorded step after verification."
+        )
+
+        def regenerate_selected():
+            current = tree.currentItem()
+            operation = current.data(0, Qt.UserRole) if current else None
+            if operation and operation.get("id") in store.data["operations"]:
+                dialog.accept()
+                self._regenerate_history_point(operation)
+
+        regenerate.clicked.connect(regenerate_selected)
+        history_layout.addWidget(regenerate)
+        from .set_visualizer import SetVisualizerWidget
+
+        visualizer = SetVisualizerWidget(self, selected_set=lineage_set, parent=dialog)
+        tabs.addTab(visualizer, "Set Lineage")
+        if lineage_set:
+            tabs.setCurrentWidget(visualizer)
         if tree.topLevelItemCount():
             tree.setCurrentItem(tree.topLevelItem(0))
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
+        dialog.finished.connect(visualizer.close)
         dialog.exec()
+        if visualizer.thread:
+            visualizer.thread.finished.connect(dialog.deleteLater)
+        else:
+            dialog.deleteLater()
+
+    def _capture_reference_selection(self):
+        from ..reference_selection import ReferenceSelectionState
+
+        state = self.__dict__.setdefault(
+            "_reference_selection_state", ReferenceSelectionState()
+        )
+        if getattr(self, "_atlas", None) is not None:
+            state.remember(
+                self._atlas,
+                source=self._region_query_source_combo.currentIndex(),
+                atlas_ids=self._whole_parquet_region_selector.get_selected_ids(False),
+                include_descendants=self._whole_parquet_region_selector.include_children_enabled(),
+                custom_ids=self._whole_parquet_custom_region_selector.get_selected_region_ids(),
+            )
+        return state
+
+    def _restore_reference_selection(self):
+        state = self.__dict__.get("_reference_selection_state")
+        selection = state.selection(self._atlas) if state else {}
+        self._region_query_source_combo.setCurrentIndex(selection.get("source", 0))
+        self._whole_parquet_region_selector.set_selected_ids(
+            selection.get("atlas_ids", ())
+        )
+        self._whole_parquet_region_selector.set_include_children_enabled(
+            selection.get("include_descendants", True)
+        )
+        self._whole_parquet_custom_region_selector.set_selected_region_ids(
+            selection.get("custom_ids", ())
+        )

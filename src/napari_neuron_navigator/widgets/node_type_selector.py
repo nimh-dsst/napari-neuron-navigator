@@ -59,8 +59,10 @@ class NodeTypeSelectorComboBox(QComboBox):
         parent=None,
         *,
         options: Iterable[tuple[int, str]] | None = None,
+        allow_empty: bool = False,
     ):
         super().__init__(parent)
+        self._allow_empty = allow_empty
         self._options = tuple(
             STANDARD_NODE_TYPE_OPTIONS if options is None else options
         )
@@ -107,7 +109,9 @@ class NodeTypeSelectorComboBox(QComboBox):
             return
         available = {value for value, _label in self._options}
         retained = tuple(value for value in previous if value in available)
-        self.set_selected_node_types(retained or None)
+        self.set_selected_node_types(
+            retained if self._allow_empty else retained or None
+        )
 
     def addItem(self, *args) -> None:
         """Add an item while tracking fallback data for test doubles."""
@@ -207,7 +211,7 @@ class NodeTypeSelectorComboBox(QComboBox):
                         index,
                         int(self.itemData(index)) in selected,
                     )
-                if not self._has_specific_selection():
+                if not self._has_specific_selection() and not self._allow_empty:
                     self._set_item_checked(0, True)
             self.setCurrentIndex(0)
             self._update_display_text()
@@ -354,7 +358,7 @@ class NodeTypeSelectorComboBox(QComboBox):
         else:
             self._set_item_checked(index, not self._item_checked(index))
             self._set_item_checked(0, False)
-            if not self._has_specific_selection():
+            if not self._has_specific_selection() and not self._allow_empty:
                 self._set_item_checked(0, True)
 
         self.setCurrentIndex(0)

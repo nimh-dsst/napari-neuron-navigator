@@ -175,6 +175,7 @@ _OPS = {
 class QueryRuleWidget(QWidget):
     changed = Signal()
     remove_requested = Signal()
+    duplicate_requested = Signal()
 
     def __init__(self, condition, catalog, parent=None):
         super().__init__(parent)
@@ -198,10 +199,13 @@ class QueryRuleWidget(QWidget):
         self.operator_combo = QComboBox()
         self.operator_combo.setAccessibleName("Query condition")
         self.remove_button = QPushButton("Remove")
+        duplicate = QPushButton("Duplicate")
+        duplicate.clicked.connect(self.duplicate_requested)
         self.remove_button.clicked.connect(self.remove_requested)
         row.addWidget(self.field_combo, 1)
         row.addWidget(self.operator_combo, 1)
         row.addWidget(self.remove_button)
+        row.addWidget(duplicate)
         layout.addLayout(row)
         values = QHBoxLayout()
         self.source_combo = QComboBox()
@@ -342,10 +346,12 @@ class QueryRuleWidget(QWidget):
 class QueryGroupWidget(QGroupBox):
     changed = Signal()
     remove_requested = Signal()
+    duplicate_requested = Signal()
 
     def __init__(self, group, catalog, parent=None, *, root=False):
         super().__init__(parent)
         self.catalog = catalog
+        self._root = root
         self.children_editors = []
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
@@ -357,11 +363,19 @@ class QueryGroupWidget(QGroupBox):
             self.mode_combo.addItem(f"Unsupported: {group.mode}", group.mode)
         self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(group.mode)))
         row.addWidget(self.mode_combo, 1)
+        self.negated = QCheckBox("NOT group")
+        self.negated.setChecked(group.negated)
+        self.negated.setEnabled(bool(group.children) or not root)
+        self.negated.toggled.connect(self.changed)
+        row.addWidget(self.negated)
         self.add_rule_button = QPushButton("Add rule")
         self.add_group_button = QPushButton("Add group")
         row.addWidget(self.add_rule_button)
         row.addWidget(self.add_group_button)
         if not root:
+            duplicate = QPushButton("Duplicate group")
+            duplicate.clicked.connect(self.duplicate_requested)
+            row.addWidget(duplicate)
             remove = QPushButton("Remove group")
             remove.clicked.connect(self.remove_requested)
             row.addWidget(remove)
@@ -380,12 +394,22 @@ class QueryGroupWidget(QGroupBox):
         editor = (
             QueryGroupWidget(node, self.catalog, self)
             if isinstance(node, QueryGroup)
-            else QueryRuleWidget(node, self.catalog, self)
+            else self.catalog.get("condition_factory", QueryRuleWidget)(
+                node, self.catalog, self
+            )
         )
         self.children_editors.append(editor)
+        self.negated.setEnabled(True)
         self.rows.addWidget(editor)
         editor.changed.connect(self.changed)
         editor.remove_requested.connect(lambda: self._remove(editor))
+        editor.duplicate_requested.connect(
+            lambda: self.add_node(
+                editor.node()
+                if isinstance(editor, QueryGroupWidget)
+                else editor.condition
+            )
+        )
         if emit:
             self.changed.emit()
 
@@ -394,6 +418,9 @@ class QueryGroupWidget(QGroupBox):
         self.rows.removeWidget(editor)
         editor.setParent(None)
         editor.deleteLater()
+        if not self.children_editors and self._root:
+            self.negated.setChecked(False)
+            self.negated.setEnabled(False)
         self.changed.emit()
 
     def node(self):
@@ -403,6 +430,7 @@ class QueryGroupWidget(QGroupBox):
                 e.node() if isinstance(e, QueryGroupWidget) else e.condition
                 for e in self.children_editors
             ),
+            self.negated.isChecked(),
         )
 
     def refresh(self, catalog):

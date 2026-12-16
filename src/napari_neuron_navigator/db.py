@@ -49,7 +49,7 @@ class NeuronDatabase:
 
     def _setup_view(self) -> None:
         """Create a view for the Parquet file."""
-        path_str = str(self.parquet_path).replace("\\", "/")
+        path_str = str(self.parquet_path).replace("\\", "/").replace("'", "''")
         self.conn.execute(
             f"CREATE OR REPLACE VIEW neurons AS SELECT * FROM read_parquet('{path_str}')"
         )

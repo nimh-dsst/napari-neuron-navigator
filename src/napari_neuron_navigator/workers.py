@@ -42,6 +42,112 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class CompoundQueryWorker(QObject):
+    """One cancellable run with its own connection and captured dependencies."""
+
+    progress = Signal(str, int, int)
+    finished = Signal(object)
+    cancelled = Signal(str)
+    error = Signal(str)
+
+    def __init__(
+        self,
+        parquet_path,
+        request,
+        annotations=None,
+        assignment_state=None,
+        set_state=None,
+        masks=None,
+        atlas=None,
+        sidecar_path=None,
+    ):
+        super().__init__()
+        import copy
+
+        self._parquet_path = str(parquet_path)
+        self._request = copy.deepcopy(request)
+        self._annotations = copy.deepcopy(annotations or {})
+        self._assignment_state = copy.deepcopy(assignment_state or {})
+        self._set_state = copy.deepcopy(set_state or {"version": 3, "sets": []})
+        self._masks = masks or {}
+        self._atlas = atlas
+        self._sidecar_path = sidecar_path
+        self._cancel_event = Event()
+        self._database = None
+
+    def cancel(self):
+        import duckdb
+
+        self._cancel_event.set()
+        database = self._database
+        if database is not None:
+            try:
+                database.conn.interrupt()
+            except (duckdb.Error, RuntimeError):
+                logger.debug(
+                    "Query connection closed before cancellation", exc_info=True
+                )
+
+    def run(self):
+        from .analysis.compound_query import (
+            CompoundQueryCancelled,
+            CompoundQueryRequest,
+            execute_compound_query,
+        )
+        from .cluster_assignments import ClusterAssignmentStore
+        from .db import NeuronDatabase
+        from .neuron_query import RegionalProfileCondition, walk_conditions
+        from .neuron_sets import NeuronSetStore
+
+        try:
+            request = CompoundQueryRequest.from_state(self._request)
+            assignments = ClusterAssignmentStore()
+            assignments.load_state(self._assignment_state)
+            sets = NeuronSetStore()
+            sets.load_state(self._set_state)
+            with NeuronDatabase(self._parquet_path) as database:
+                self._database = database
+                catalog = database.get_neuron_catalog()
+                profile = None
+                if any(
+                    isinstance(c, RegionalProfileCondition)
+                    for c in walk_conditions(request.query.root)
+                ):
+                    from .analysis.region_query import RegionQueryEngine
+
+                    if self._sidecar_path is None or self._atlas is None:
+                        raise ValueError("Build a compatible regional profile first.")
+                    profile = RegionQueryEngine(
+                        database.conn,
+                        sidecar_path=self._sidecar_path,
+                        source_path=self._parquet_path,
+                        atlas=self._atlas,
+                        catalog=catalog,
+                    )
+                result = execute_compound_query(
+                    database,
+                    request,
+                    annotations=self._annotations,
+                    assignments=assignments,
+                    sets=sets,
+                    profile_engine=profile,
+                    masks=self._masks,
+                    cancel_check=self._cancel_event.is_set,
+                    progress=self.progress.emit,
+                    catalog=catalog,
+                )
+            if self._cancel_event.is_set():
+                raise CompoundQueryCancelled("Query cancelled; no set was created.")
+            self.finished.emit(result)
+        except Exception as exc:  # noqa: BLE001 - worker boundary reports backend failures through Qt
+            if self._cancel_event.is_set() or isinstance(exc, CompoundQueryCancelled):
+                self.cancelled.emit(str(exc))
+            else:
+                self.error.emit(str(exc))
+        finally:
+            self._database = None
+
+
 def _scoped_source_file_ids(
     parquet_path: str | Path,
     file_ids: list[str] | tuple[str, ...] | None,
@@ -368,7 +474,9 @@ class RegionalClusteringWorker(QObject):
             try:
                 connection.interrupt()
             except Exception:
-                logger.debug("Could not interrupt regional clustering SQL", exc_info=True)
+                logger.debug(
+                    "Could not interrupt regional clustering SQL", exc_info=True
+                )
 
     def run(self):
         import hashlib
@@ -2494,7 +2602,8 @@ class FlatmapSomaClusterWorker(QObject):
                     filtered_coords,
                     filtered_ids,
                     n_clusters=self._n_clusters,
-                    random_state=self._random_seed, n_init=self._kmeans_n_init,
+                    random_state=self._random_seed,
+                    n_init=self._kmeans_n_init,
                 )
                 clustering_linkage = None
                 dendrogram_linkage = "average"
@@ -2751,7 +2860,8 @@ class SomaClusterWorker(QObject):
                     filtered_coords,
                     filtered_ids,
                     n_clusters=self._n_clusters,
-                    random_state=self._random_seed, n_init=self._kmeans_n_init,
+                    random_state=self._random_seed,
+                    n_init=self._kmeans_n_init,
                 )
                 clustering_linkage = None
                 dendrogram_linkage = "average"
@@ -2861,40 +2971,53 @@ class VoxelOverlapWorker(QObject):
             from .neuron_provenance import json_value
 
             self.progress.emit("Preparing correlation filters...", 1, 3)
-            prepared_region = prepare_cluster_region_filter(self._atlas, self._region_filter)
+            prepared_region = prepare_cluster_region_filter(
+                self._atlas, self._region_filter
+            )
             voxel_id_map = None
             if self._region_filter is None and self._region_selection is not None:
                 from .analysis.mask import get_expanded_region_voxel_ids_for_regions
 
                 voxel_id_map = get_expanded_region_voxel_ids_for_regions(
-                    self._atlas, self._region_selection.selected_region_acronyms,
+                    self._atlas,
+                    self._region_selection.selected_region_acronyms,
                     self._dilation_fraction,
                 )
             with duckdb.connect() as conn:
                 prepared_voxel = None
                 if self._voxel_node_filter is not None:
-                    source = str(self._parquet_path).replace("\\", "/").replace("'", "''")
+                    source = (
+                        str(self._parquet_path).replace("\\", "/").replace("'", "''")
+                    )
                     prepared_voxel = prepare_voxel_node_filter(
-                        conn, f"read_parquet('{source}')", self._voxel_node_filter,
+                        conn,
+                        f"read_parquet('{source}')",
+                        self._voxel_node_filter,
                         file_ids=self._file_ids,
                     )
                 self.progress.emit("Counting shared voxels...", 2, 3)
                 result = build_voxel_overlap_volumes(
-                    conn, self._parquet_path, self._atlas,
-                    file_ids=self._file_ids, minimum_neurons=self._minimum_neurons,
-                    voxel_id_map=voxel_id_map, prepared_region_filter=prepared_region,
+                    conn,
+                    self._parquet_path,
+                    self._atlas,
+                    file_ids=self._file_ids,
+                    minimum_neurons=self._minimum_neurons,
+                    voxel_id_map=voxel_id_map,
+                    prepared_region_filter=prepared_region,
                     voxel_node_filter=self._voxel_node_filter,
                     prepared_voxel_filter=prepared_voxel,
                     use_corrected_pearson=self._use_corrected_pearson,
                     correlation_eligible_file_ids=self._correlation_eligible_file_ids,
                 )
-            result.metadata.update({
-                "region_filter": json_value(self._region_filter),
-                "region_selection": json_value(self._region_selection),
-                "dilation_fraction": self._dilation_fraction,
-                "source_parquet": str(self._parquet_path),
-                "correlation_run": self._correlation_run,
-            })
+            result.metadata.update(
+                {
+                    "region_filter": json_value(self._region_filter),
+                    "region_selection": json_value(self._region_selection),
+                    "dilation_fraction": self._dilation_fraction,
+                    "source_parquet": str(self._parquet_path),
+                    "correlation_run": self._correlation_run,
+                }
+            )
             self.progress.emit("Done", 3, 3)
             self.finished.emit(result)
         except Exception as error:

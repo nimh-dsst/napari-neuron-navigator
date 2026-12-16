@@ -186,7 +186,7 @@ def test_legacy_broad_search_preserves_only_identifier_and_annotation_fields(con
     assert restored.search_field == "annotations"
     assert not restored.search_regex
     assert QueryEvaluator(context).evaluate(restored) == {"a/shared"}
-    assert restored.to_state()["version"] == 2
+    assert restored.to_state()["version"] == 3
 
 
 def test_unsupported_search_fields_are_retained_as_invalid(context):
@@ -261,7 +261,9 @@ def test_live_sets_capture_whole_query_and_reject_indirect_cycles(context):
 
 def test_invalid_or_branch_never_becomes_an_unrestricted_filter(context):
     q = query(
-        QueryGroup(), QueryCondition("cluster", "in", ("1",), "missing"), mode="any"
+        QueryCondition("tags", "none", ()),
+        QueryCondition("cluster", "in", ("1",), "missing"),
+        mode="any",
     )
     controller = NeuronQueryController(q)
     assert controller.evaluate(context) == set()

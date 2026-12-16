@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from tests.test_mask_query_widget import _wait
+from tests.test_provenance_widget import create_population
 from tests.test_provenance_widget import owner as owner  # noqa: PLC0414
 from tests.test_voxel_overlap import overlap_data as overlap_data  # noqa: PLC0414
 
@@ -34,7 +35,7 @@ def test_analysis_overlap_to_tools_masks(owner, qt_app, overlap_data, tmp_path):
     owner._load_parquet_path(path)
     owner._atlas = atlas
     identifiers = ["a/shared", "b/shared", "c/shared"]
-    owner._neuron_table.populate(identifiers)
+    create_population(owner, identifiers)
     analysis = owner._analysis_tab
     analysis._atlas = atlas
     analysis._cluster_region_scope_combo.setCurrentText("Current Table")
@@ -103,7 +104,7 @@ def test_overlap_available_after_voxel_clustering_and_cluster_heatmaps(
     owner._create_recipe_project(tmp_path / "project")
     owner._load_parquet_path(path)
     owner._atlas = atlas
-    owner._neuron_table.populate(["a/shared", "b/shared", "c/shared"])
+    create_population(owner, ["a/shared", "b/shared", "c/shared"])
     analysis = owner._analysis_tab
     analysis.set_atlas(atlas)
     analysis._cluster_region_scope_combo.setCurrentText("Current Table")
@@ -167,7 +168,7 @@ def test_overlap_reuses_run_exclusions_after_controls_change(
     owner._create_recipe_project(tmp_path / "project")
     owner._load_parquet_path(path)
     owner._atlas = atlas
-    owner._neuron_table.populate(["a/shared", "b/shared", "c/shared"])
+    create_population(owner, ["a/shared", "b/shared", "c/shared"])
     analysis = owner._analysis_tab
     analysis.set_atlas(atlas)
     analysis._cluster_region_scope_combo.setCurrentText("Current Table")
