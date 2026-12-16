@@ -205,3 +205,40 @@ def test_dependency_cycle_is_reported_instead_of_rendered():
     }
     with pytest.raises(ValueError, match="cycle"):
         build_set_lineage(project)
+
+
+def test_region_lineage_uses_selected_acronyms_without_expanding_descendants():
+    from napari_neuron_navigator.neuron_query import RegionNodeCondition
+
+    project = branching_project()
+    query = NeuronQuery(
+        QueryGroup(
+            "all",
+            (
+                RegionNodeCondition(
+                    (10, 11, 12),
+                    selected_region_ids=(10,),
+                    region_acronyms=("MO", "MOp5", "MOs5"),
+                    selected_region_acronyms=("MO",),
+                ),
+            ),
+        )
+    )
+    project["saved_sets"]["sets"][0]["query"] = query.to_state()
+    project["operations"]["A"]["parameters"]["request"]["query"] = query.to_state()
+    graph = build_set_lineage(project)
+    nodes = {node.id: node for node in graph.nodes}
+    expected = "(Atlas regions MO + descendants (soma))"
+    assert nodes["operation:A"].label == expected
+    assert nodes["set:A:A"].details["expression"] == expected
+    # Existing saved queries can resolve their direct selection from the loaded atlas.
+    for raw in (
+        project["saved_sets"]["sets"][0]["query"],
+        project["operations"]["A"]["parameters"]["request"]["query"],
+    ):
+        raw["root"]["children"][0].pop("selected_region_acronyms", None)
+    restored = build_set_lineage(project, region_structures={10: {"acronym": "MO"}})
+    assert (
+        next(node for node in restored.nodes if node.id == "operation:A").label
+        == expected
+    )

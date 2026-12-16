@@ -13,6 +13,8 @@ from napari_neuron_navigator.neuron_query import (
     QueryContext,
     QueryEvaluator,
     QueryGroup,
+    RegionNodeCondition,
+    condition_identity,
 )
 from napari_neuron_navigator.neuron_sets import NeuronSetStore
 from napari_neuron_navigator.neuron_state import NeuronEntry
@@ -46,6 +48,46 @@ def context():
 
 def query(*children, text="", mode="all", search_field="file_id", search_regex=False):
     return NeuronQuery(QueryGroup(mode, children), text, search_field, search_regex)
+
+
+def test_region_query_description_uses_direct_acronyms_and_compact_descendants():
+    from dataclasses import replace
+
+    condition = RegionNodeCondition(
+        (656, 767, 962, 993, 1021, 1085),
+        (1,),
+        selected_region_ids=(993,),
+        region_acronyms=("MOs", "MOs1", "MOs2/3", "MOs5", "MOs6a", "MOs6b"),
+        selected_region_acronyms=("MOs",),
+    )
+    restored = NeuronQuery.from_state(
+        json.loads(json.dumps(query(condition).to_state()))
+    )
+    assert restored.description() == "(Atlas regions MOs + descendants (soma))"
+    assert restored.root.children[0].region_ids == condition.region_ids
+    assert (
+        "descendants"
+        not in query(replace(condition, include_descendants=False)).description()
+    )
+    # Display metadata cannot change repeated-condition resolution or membership.
+    assert condition_identity(condition) == condition_identity(
+        replace(condition, selected_region_acronyms=("Renamed",))
+    )
+
+
+def test_region_description_resolves_existing_numeric_selection_from_atlas(context):
+    condition = RegionNodeCondition(
+        (10, 11, 12), selected_region_ids=(10,), region_acronyms=("MO", "MOp5", "MOs5")
+    )
+    context.region_structures = {
+        10: {"acronym": "MO"},
+        11: {"acronym": "MOp5"},
+        12: {"acronym": "MOs5"},
+    }
+    assert (
+        query(condition).description(context)
+        == "(Atlas regions MO + descendants (soma))"
+    )
 
 
 def test_named_sources_and_nested_groups_keep_duplicate_names_separate(context):

@@ -2931,6 +2931,10 @@ keeps current neuron annotations; historical regeneration is a separate action.
    **Expected:** Each success automatically saves a distinct named set without
    a naming prompt. Data identifies its selected set. Membership is unique by
    file ID despite repeated display neuron IDs. Type exclusions are reported.
+   The condition and query summary show `MOs5 + descendants`, using the
+   selected acronym without listing numeric IDs or individual child regions.
+   Turning off **Include child regions** removes the suffix. Saved-set query
+   text and lineage details retain this compact form after reopening.
 3. **Action:** Click **Build Regional Profile**, cancel once with **Cancel
    Profile Build**, then complete a build.
    **Expected:** Visible progress remains responsive; cancellation preserves an
@@ -2940,7 +2944,11 @@ keeps current neuron annotations; historical regeneration is a separate action.
    neurites)**, **Termini**, **> 0**, **Either**, TH with descendants through
    **Choose Regions…**. Keep **All rules (AND)**.
    **Expected:** Applicable controls and a readable expression describe both
-   criteria. Different nodes of one neuron can satisfy different clauses.
+   criteria, with `TH + descendants` for the TH selection. Different nodes of
+   one neuron can satisfy different clauses.
+   Switching to **Regional profile** from another condition kind opens a
+   complete editor without an exception. An unfinished region selection keeps
+   Run Query disabled and leaves saved sets and Data membership unchanged.
 5. **Action:** Add a group using **Any rule (OR)** with **Mask membership** and
    a Metadata Tags condition for `query-check`. Exercise **Duplicate**,
    **Duplicate group**, **NOT group**, and **Remove**.

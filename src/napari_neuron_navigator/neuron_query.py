@@ -59,6 +59,7 @@ class RegionNodeCondition:
     atlas_identity: str = ""
     key: str = ""
     region_acronyms: tuple[str, ...] = ()
+    selected_region_acronyms: tuple[str, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(
@@ -71,6 +72,11 @@ class RegionNodeCondition:
         )
         object.__setattr__(
             self, "region_acronyms", tuple(sorted(set(map(str, self.region_acronyms))))
+        )
+        object.__setattr__(
+            self,
+            "selected_region_acronyms",
+            tuple(sorted(set(map(str, self.selected_region_acronyms)))),
         )
         if self.node_types is not None:
             object.__setattr__(
@@ -88,7 +94,36 @@ class RegionNodeCondition:
             "atlas_identity": self.atlas_identity,
             "key": self.key,
             "region_acronyms": list(self.region_acronyms),
+            **(
+                {"selected_region_acronyms": list(self.selected_region_acronyms)}
+                if self.selected_region_acronyms
+                else {}
+            ),
         }
+
+    def selection_description(self, structures=None):
+        """Describe direct selections; expanded IDs remain execution inputs."""
+        selected = self.selected_region_ids or self.region_ids
+        if not selected:
+            return "Choose regions"
+        labels = self.selected_region_acronyms
+        if not labels and structures:
+            labels = tuple(
+                str(structures.get(identity, {}).get("acronym") or identity)
+                for identity in selected
+            )
+        if (
+            not labels
+            and self.region_acronyms
+            and (
+                not self.selected_region_ids
+                or self.selected_region_ids == self.region_ids
+            )
+        ):
+            labels = self.region_acronyms
+        labels = labels or tuple(map(str, selected))
+        text = labels[0] if len(labels) == 1 else f"ANY({', '.join(labels)})"
+        return text + (" + descendants" if self.include_descendants else "")
 
 
 @dataclass(frozen=True)
@@ -164,6 +199,7 @@ def condition_identity(condition):
     """Canonical definition, independent of editor placement and labels."""
     raw = condition.to_state()
     raw.pop("key", None)
+    raw.pop("selected_region_acronyms", None)
     return hashlib.sha256(
         json.dumps(raw, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()
@@ -229,6 +265,7 @@ def _node_from_state(raw, depth=0):
             str(raw.get("atlas_identity", "")),
             str(raw.get("key", "")),
             tuple(raw.get("region_acronyms", ())),
+            tuple(raw.get("selected_region_acronyms", ())),
         )
     if kind == "regional_profile":
         return RegionalProfileCondition(
@@ -328,7 +365,10 @@ class NeuronQuery:
             )
         return replace(self, root=root)
 
-    def description(self, context=None):
+    def description(self, context=None, *, region_structures=None):
+        if region_structures is None:
+            region_structures = getattr(context, "region_structures", {})
+
         def describe(node):
             if isinstance(node, QueryGroup):
                 description = (
@@ -351,9 +391,7 @@ class NeuronQuery:
                     )
                     or "no node types"
                 )
-                return (
-                    f"{node.origin.title()} regions {list(node.region_ids)} ({types})"
-                )
+                return f"{node.origin.title()} regions {node.selection_description(region_structures)} ({types})"
             if isinstance(node, MaskMembershipCondition):
                 return f"Mask membership {list(node.mask_ids)}" + (
                     " (exclude source neurons)" if node.exclude_source_neurons else ""
@@ -365,7 +403,9 @@ class NeuronQuery:
                 )
 
                 try:
-                    return format_region_query(deserialize_query(node.predicate))
+                    return format_region_query(
+                        deserialize_query(node.predicate), structures=region_structures
+                    )
                 except (ValueError, TypeError, KeyError):
                     return "Unfinished regional-profile condition"
             source_name = node.description or node.source_id
@@ -432,6 +472,7 @@ class QueryContext:
     metadata: Mapping = field(default_factory=dict)
     source_id: str | None = None
     spatial_memberships: Mapping = field(default_factory=dict)
+    region_structures: Mapping = field(default_factory=dict)
 
 
 _OPERATORS = {

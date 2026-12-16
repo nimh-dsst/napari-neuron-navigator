@@ -572,6 +572,11 @@ class NeuronTableWidget(QWidget):
             self.neuron_sets,
             self._query_metadata,
             source_id,
+            region_structures=getattr(
+                getattr(self.__dict__.get("_recipe_owner"), "_atlas", None),
+                "structures",
+                {},
+            ),
         )
 
     def set_query_metadata(self, metadata):

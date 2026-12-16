@@ -73,7 +73,7 @@ def set_node_id(set_id, revision):
     return f"set:{set_id}:{revision}"
 
 
-def build_set_lineage(project):
+def build_set_lineage(project, *, region_structures=None):
     """Read all catalog roots and published operations, independent of head."""
     nodes, edges = {}, set()
     operations = project.get("operations", {})
@@ -155,7 +155,9 @@ def build_set_lineage(project):
                 "revision": revision,
                 "recipe": recipe,
                 "source_id": recipe.get("source_id"),
-                "expression": NeuronQuery.from_state(item.get("query")).description(),
+                "expression": NeuronQuery.from_state(item.get("query")).description(
+                    region_structures=region_structures
+                ),
                 "membership_digest": operation.get("membership_digest"),
             },
             len(item["members"])
@@ -182,7 +184,9 @@ def build_set_lineage(project):
         request = params.get("request", {})
         summary = operation["kind"]
         if request.get("query"):
-            summary = NeuronQuery.from_state(request["query"]).description()
+            summary = NeuronQuery.from_state(request["query"]).description(
+                region_structures=region_structures
+            )
         elif params.get("operation"):
             summary = params["operation"].title()
         details = {

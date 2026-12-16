@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from qtpy.QtCore import Signal
+from qtpy.QtCore import QSignalBlocker, Signal
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -101,6 +101,12 @@ class UnifiedConditionWidget(QWidget):
         self.changed.emit()
 
     def _build(self):
+        # Populating profile controls emits intermediate changes. The parent
+        # query can only read this condition after every control exists.
+        with QSignalBlocker(self):
+            self._build_controls()
+
+    def _build_controls(self):
         if self.body:
             self.body.setParent(None)
             self.body.deleteLater()
@@ -153,9 +159,7 @@ class UnifiedConditionWidget(QWidget):
                 row.addWidget(button)
             layout.addLayout(row)
             if value in {"atlas", "custom"}:
-                self.region_label.setText(
-                    str(list(self._condition.region_ids)) or "Choose regions"
-                )
+                self._refresh_region_label()
             else:
                 self._build_profile(layout)
         if value != "profile":
@@ -249,7 +253,27 @@ class UnifiedConditionWidget(QWidget):
             self._selection = deserialize_query(
                 self._condition.predicate
             ).region_selection
-            self.region_label.setText(str(list(self._selection.region_ids)))
+            self._refresh_region_label()
+
+    def _direct_region_acronyms(self, ids):
+        structures = getattr(self.owner._atlas, "structures", {})
+        return tuple(
+            str(structures[identity]["acronym"])
+            for identity in ids
+            if structures.get(identity, {}).get("acronym")
+        )
+
+    def _refresh_region_label(self):
+        structures = getattr(self.owner._atlas, "structures", {})
+        if isinstance(self._condition, RegionNodeCondition):
+            text = self._condition.selection_description(structures)
+        elif self._selection:
+            from ..analysis.region_query import format_region_selection
+
+            text = format_region_selection(self._selection, structures=structures)
+        else:
+            text = "Choose regions"
+        self.region_label.setText(text)
 
     def _profile_applicability(self):
         threshold = self.measurement.currentData() not in {"in_region", "intersects"}
@@ -281,12 +305,13 @@ class UnifiedConditionWidget(QWidget):
                     region_ids=ids,
                     selected_region_ids=ids,
                     include_descendants=False,
+                    selected_region_acronyms=self._direct_region_acronyms(ids),
                 )
                 self._condition = replace(
                     self._condition,
                     atlas_identity=self.owner._query_panel.atlas_identity(),
                 )
-                self.region_label.setText(str(list(ids)))
+                self._refresh_region_label()
                 self.changed.emit()
             return
         from .compound_region_query import RegionPickerDialog
@@ -320,15 +345,14 @@ class UnifiedConditionWidget(QWidget):
                     selected_region_ids=tuple(dialog._selector.get_selected_ids(False)),
                     include_descendants=dialog._selector.include_children_enabled(),
                     region_acronyms=tuple(dialog._selector.get_query_acronyms()),
+                    selected_region_acronyms=tuple(
+                        dialog._selector.get_selected_acronyms(False)
+                    ),
                 )
                 self._condition = replace(
                     self._condition, atlas_identity=self._selection_atlas_identity
                 )
-            self.region_label.setText(
-                str(list(self._selection.region_ids))
-                if self._selection
-                else "Choose regions"
-            )
+            self._refresh_region_label()
             self.changed.emit()
 
     def _use_reference(self):
@@ -366,6 +390,7 @@ class UnifiedConditionWidget(QWidget):
                 selected_region_ids=ids,
                 include_descendants=False,
                 atlas_identity=self._selection_atlas_identity,
+                selected_region_acronyms=self._direct_region_acronyms(ids),
             )
         else:
             self._selection_origin = "atlas"
@@ -391,11 +416,14 @@ class UnifiedConditionWidget(QWidget):
                     ),
                     include_descendants=selector.include_children_enabled(),
                     region_acronyms=tuple(selector.get_query_acronyms()),
+                    selected_region_acronyms=tuple(
+                        selector.get_selected_acronyms(False)
+                    ),
                 )
                 self._condition = replace(
                     self._condition, atlas_identity=self._selection_atlas_identity
                 )
-        self.region_label.setText(str(list(ids)))
+        self._refresh_region_label()
         self.changed.emit()
 
     def _masks_changed(self, selected):
@@ -508,3 +536,5 @@ class UnifiedConditionWidget(QWidget):
                 [(identity, label) for identity, label, _ in catalog.get("masks", ())]
             )
             self.masks.blockSignals(blocked)
+        else:
+            self._refresh_region_label()

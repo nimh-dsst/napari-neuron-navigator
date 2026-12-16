@@ -2,6 +2,7 @@
 
 import time
 
+import pytest
 from qtpy.QtWidgets import QPushButton
 
 from napari_neuron_navigator.neuron_query import (
@@ -89,6 +90,57 @@ def test_spatial_leaf_controls_group_negation_and_draft_roundtrip(owner, tmp_pat
     leaf = panel.editor.group.children_editors[0]
     leaf.kind.setCurrentIndex(leaf.kind.findData("mask"))
     assert "mask_ids" in panel.editor.query().to_state()["root"]["children"][0]
+
+
+@pytest.mark.parametrize("initial_kind", ["metadata", "atlas", "custom", "mask"])
+def test_switching_to_profile_emits_only_a_complete_editor(
+    owner, qt_app, tmp_path, monkeypatch, initial_kind
+):
+    import json
+    import sys
+
+    from napari_neuron_navigator.neuron_query import (
+        MaskMembershipCondition,
+        RegionalProfileCondition,
+    )
+
+    start(owner, tmp_path)
+    conditions = {
+        "metadata": QueryCondition("tags", "any"),
+        "atlas": RegionNodeCondition(),
+        "custom": RegionNodeCondition(origin="custom"),
+        "mask": MaskMembershipCondition(),
+    }
+    panel = owner._query_panel
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (conditions[initial_kind],))))
+    leaf = panel.editor.group.children_editors[0]
+    errors, updates = [], []
+    monkeypatch.setattr(
+        sys, "excepthook", lambda kind, value, traceback: errors.append(value)
+    )
+    panel.editor.query_changed.connect(updates.append)
+    before = owner._workflow.saved_sets().to_state()
+
+    for _ in range(2):
+        updates.clear()
+        leaf.kind.setCurrentIndex(leaf.kind.findData("profile"))
+        assert not errors, [str(error) for error in errors]
+        assert len(updates) == 1
+        assert isinstance(updates[0].root.children[0], RegionalProfileCondition)
+        assert updates[0] == panel.editor.query()
+        assert not panel.run_button.isEnabled()  # Region selection is still unfinished.
+        leaf.subject.setCurrentIndex(leaf.subject.findData("neurite"))
+        draft = json.loads(panel.editor.query().root.children[0].predicate)["query"]
+        assert draft["compartment"] == "neurite"
+        assert draft["measurement"] == "intersects"
+        leaf.subject.setCurrentIndex(leaf.subject.findData("soma"))
+        draft = json.loads(panel.editor.query().root.children[0].predicate)["query"]
+        assert draft["compartment"] == "soma"
+        assert draft["measurement"] == "in_region"
+        leaf.kind.setCurrentIndex(leaf.kind.findData(initial_kind))
+        qt_app.processEvents()
+        assert not errors, [str(error) for error in errors]
+    assert owner._workflow.saved_sets().to_state() == before
 
 
 def test_load_saved_query_keeps_current_data_filter(owner, qt_app, tmp_path):
@@ -243,6 +295,120 @@ def test_profile_condition_copies_custom_reference_ids_and_retains_origin(
     leaf._show_reference()
     assert owner._region_query_source_combo.currentIndex() == 1
     assert copied[-1] == (11, 12)
+
+
+def test_region_labels_use_acronyms_and_keep_descendants_collapsed_after_reload(
+    owner, qt_app, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from napari_neuron_navigator.widgets.compound_region_query import RegionPickerDialog
+    from tests.test_provenance_widget import wait_task
+
+    start(owner, tmp_path)
+    # Deliberately distinct numeric IDs and acronyms, with two descendant regions.
+    atlas = SimpleNamespace(
+        atlas_name="readable-fixture",
+        version="1",
+        resolution=(1.0, 1.0, 1.0),
+        annotation=np.zeros((2, 2, 2), dtype="uint8"),
+        structures={
+            10: {
+                "id": 10,
+                "acronym": "MO",
+                "name": "Motor areas",
+                "structure_id_path": [10],
+            },
+            11: {
+                "id": 11,
+                "acronym": "MOp5",
+                "name": "Primary motor layer 5",
+                "structure_id_path": [10, 11],
+            },
+            12: {
+                "id": 12,
+                "acronym": "MOs5",
+                "name": "Secondary motor layer 5",
+                "structure_id_path": [10, 12],
+            },
+        },
+    )
+    owner._atlas = atlas
+    reference = owner._whole_parquet_region_selector
+    reference.set_atlas(atlas)
+    reference.set_selected_ids([10])
+    reference.set_include_children_enabled(True)
+    panel = owner._query_panel
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (RegionNodeCondition(),))))
+    leaf = panel.editor.group.children_editors[0]
+    leaf._use_reference()
+    assert leaf.region_label.text() == "MO + descendants"
+    assert panel.summary.text() == "(Atlas regions MO + descendants (soma))"
+    assert leaf.condition.region_ids == (10, 11, 12)
+    assert leaf.condition.region_acronyms == ("MO", "MOp5", "MOs5")
+    assert leaf.condition.selected_region_acronyms == ("MO",)
+
+    def choose_region(dialog):
+        dialog._selector.set_selected_ids([10])
+        dialog._selector.set_include_children_enabled(False)
+        return dialog.Accepted
+
+    monkeypatch.setattr(RegionPickerDialog, "exec", choose_region)
+    leaf._pick_regions()
+    assert leaf.region_label.text() == "MO"
+    assert "descendants" not in panel.summary.text()
+    reference.set_include_children_enabled(True)
+    leaf._use_reference()
+    panel.run_query()
+    wait_query(qt_app, panel)
+    saved = owner._workflow.active_set()
+    assert saved.members == ("s1/shared", "s2/shared", "s3/shared", "s4/shared")
+    sets = owner._neuron_table._sets_panel
+    sets.refresh()
+    assert (
+        sets.summary_table.item(0, 2).text()
+        == "(Atlas regions MO + descendants (soma))"
+    )
+    folder = owner._workflow.store.folder
+    owner._checkpoint_recipe_project()
+    owner._workflow.store.close()
+    owner._workflow.store = None
+    owner._open_recipe_project(folder)
+    wait_task(qt_app, owner)
+    leaf = panel.editor.group.children_editors[0]
+    assert leaf.region_label.text() == "MO + descendants"
+    assert panel.summary.text() == "(Atlas regions MO + descendants (soma))"
+
+
+def test_profile_region_label_uses_acronyms_and_descendant_suffix(owner, tmp_path):
+    from types import SimpleNamespace
+
+    from napari_neuron_navigator.analysis.region_query import (
+        RegionSelection,
+        SomaIn,
+        serialize_query,
+    )
+    from napari_neuron_navigator.neuron_query import RegionalProfileCondition
+
+    start(owner, tmp_path)
+    structures = {11: {"acronym": "MOp5"}, 12: {"acronym": "MOs5"}}
+    owner._atlas = SimpleNamespace(structures=structures)
+    selection = RegionSelection.from_ids(
+        [11, 12], structures=structures, include_descendants=True
+    )
+    condition = RegionalProfileCondition(serialize_query(SomaIn(selection)))
+    panel = owner._query_panel
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (condition,))), emit=True)
+    leaf = panel.editor.group.children_editors[0]
+    expected = (
+        "ANY("
+        + ", ".join(region.acronym for region in selection.regions)
+        + ") + descendants"
+    )
+    assert leaf.region_label.text() == expected
+    assert panel.summary.text() == f"(SOMA IN {expected})"
 
 
 def test_mask_set_regenerates_after_restart_from_pinned_array_without_result_cache(

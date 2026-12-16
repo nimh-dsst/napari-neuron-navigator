@@ -272,27 +272,35 @@ RegionalQueryNode: TypeAlias = (
 )
 
 
-def format_region_query(query: RegionQuery) -> str:
-    """Readable scientific expression, available without importing Qt."""
+def format_region_selection(selection: RegionSelection, *, structures=None) -> str:
+    """Show selected acronyms and the descendant option without expansion."""
+    labels = tuple(
+        region.acronym
+        or (structures or {}).get(region.region_id, {}).get("acronym")
+        or region.name
+        or str(region.region_id)
+        for region in selection.regions
+    )
+    text = labels[0] if len(labels) == 1 else f"ANY({', '.join(labels)})"
+    return text + (" + descendants" if selection.include_descendants else "")
 
-    def selection_text(selection):
-        labels = tuple(
-            region.acronym or region.name or str(region.region_id)
-            for region in selection.regions
-        )
-        text = labels[0] if len(labels) == 1 else f"ANY({', '.join(labels)})"
-        return text + (" + descendants" if selection.include_descendants else "")
+
+def format_region_query(query: RegionQuery, *, structures=None) -> str:
+    """Readable scientific expression, available without importing Qt."""
 
     if isinstance(query, (AllOf, AnyOf)):
         join = " AND " if isinstance(query, AllOf) else " OR "
         return (
             "("
-            + join.join(format_region_query(child) for child in query.children)
+            + join.join(
+                format_region_query(child, structures=structures)
+                for child in query.children
+            )
             + ")"
         )
     if isinstance(query, Not):
-        return f"NOT ({format_region_query(query.child)})"
-    regions = selection_text(query.region_selection)
+        return f"NOT ({format_region_query(query.child, structures=structures)})"
+    regions = format_region_selection(query.region_selection, structures=structures)
     if isinstance(query, SomaIn):
         return f"SOMA IN {regions}"
     side = (

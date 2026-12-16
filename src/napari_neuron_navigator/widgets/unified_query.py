@@ -63,9 +63,7 @@ class UnifiedQueryWidget(QWidget):
         self.summary = QLabel("All neurons in scope")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
-        self.editor.query_changed.connect(
-            lambda query: self.summary.setText(query.description())
-        )
+        self.editor.query_changed.connect(self._update_summary)
         row = QHBoxLayout()
         self.run_button = QPushButton(
             "Run Query / Create Set — Keep Current Annotations"
@@ -139,9 +137,19 @@ class UnifiedQueryWidget(QWidget):
             for layer in self.owner._generated_mask_layers()
         ]
         # Refresh catalogs without rebuilding widgets or touching draft state.
-        if catalog != self.editor.catalog:
+        if (
+            catalog != self.editor.catalog
+            or self.__dict__.get("_label_atlas") is not self.owner._atlas
+        ):
             self.editor.refresh(catalog)
+            self._label_atlas = self.owner._atlas
+        self._update_summary(self.editor.query())
         self._validate_draft()
+
+    def _update_summary(self, query):
+        self.summary.setText(
+            query.description(self.owner._neuron_table.query_context())
+        )
 
     def _draft_changed(self, *_):
         self._validate_draft()

@@ -73,13 +73,16 @@ class _BuildGraph(QObject):
     error = Signal(str)
     done = Signal()
 
-    def __init__(self, project, focus, dark):
+    def __init__(self, project, focus, dark, region_structures=None):
         super().__init__()
         self.project, self.focus, self.dark = project, focus, dark
+        self.region_structures = region_structures
 
     def run(self):
         try:
-            graph = build_set_lineage(self.project)
+            graph = build_set_lineage(
+                self.project, region_structures=self.region_structures
+            )
             self.ready.emit(
                 graph, render_set_lineage(graph, focus_id=self.focus, dark=self.dark)
             )
@@ -143,7 +146,11 @@ class SetVisualizerWidget(QWidget):
         if (
             not self._closing
             and store
-            and self._revision != self._graph_revision(store)
+            and (
+                self._revision != self._graph_revision(store)
+                or self.__dict__.get("_label_atlas")
+                is not getattr(self.owner, "_atlas", None)
+            )
         ):
             self.refresh()
 
@@ -175,10 +182,14 @@ class SetVisualizerWidget(QWidget):
         # Store commits replace the manifest object; this reference pins an
         # immutable snapshot without copying all membership arrays on the GUI thread.
         project = flow.store.data
+        self._label_atlas = getattr(self.owner, "_atlas", None)
         self._revision = self._graph_revision(flow.store)
         self.thread = QThread(self)
         self.worker = _BuildGraph(
-            project, self._focus, self.palette().window().color().lightness() < 128
+            project,
+            self._focus,
+            self.palette().window().color().lightness() < 128,
+            getattr(self._label_atlas, "structures", {}),
         )
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
