@@ -47,6 +47,69 @@ def wait_until(qt_app, predicate, timeout=20):
     raise AssertionError("Visible WebEngine did not become ready before the deadline")
 
 
+@pytest.mark.parametrize("selected", ["", "set:child-4:child-4", "set:child-0:child-0"])
+def test_saved_selection_is_ready_before_host_setup(qt_app, monkeypatch, selected):
+    from qtpy.QtCore import QCoreApplication, QEvent
+    from qtpy.QtWidgets import QWidget
+
+    from napari_neuron_navigator.widgets.set_visualizer import SetVisualizerWidget
+    from tests.test_set_lineage import branching_project
+
+    project = branching_project()
+    project["saved_sets"]["sets"].pop()
+    owner = QWidget()
+    owner._workflow = SimpleNamespace(
+        store=SimpleNamespace(data=project, project_id="restore-selection-test")
+    )
+    owner._set_lineage_view_state = {
+        "selected": selected,
+        "mode": "overview",
+        "showDeleted": False,
+    }
+    loaded = SetVisualizerWidget._loaded
+    pending_loads = []
+    monkeypatch.setattr(
+        SetVisualizerWidget,
+        "_loaded",
+        lambda self, succeeded: pending_loads.append(succeeded),
+    )
+    parent = SimpleNamespace(**project["saved_sets"]["sets"][0])
+    widget = SetVisualizerWidget(owner, selected_set=parent, parent=owner)
+    widget.resize(1000, 700)
+    owner.show()
+    widget.show()
+    expected = selected if selected == "set:child-0:child-0" else ""
+    try:
+        wait_until(
+            qt_app,
+            lambda: widget.thread is None
+            and javascript(widget.view, "window.lineageReady === true") is True,
+        )
+        # Delay host setup to expose any state published before restoration.
+        assert javascript(widget.view, "window.lineageState().selected") == expected
+        assert javascript(widget.view, "window.lineageGraph.nodes.length") == 11
+        assert javascript(widget.view, "window.lineageState().mode") == "overview"
+        wait_until(qt_app, lambda: bool(pending_loads))
+        assert pending_loads == [True]
+        loaded(widget, True)
+        if expected:
+            wait_until(
+                qt_app,
+                lambda: javascript(widget.view, "document.getElementById('show').disabled")
+                is False,
+            )
+        else:
+            assert javascript(widget.view, "document.getElementById('show').disabled") is True
+        assert javascript(widget.view, "window.lineageState().selected") == expected
+    finally:
+        widget.close()
+        owner.close()
+        owner.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 @pytest.mark.parametrize("dark", [False, True])
 def test_visible_offline_five_branch_graph_and_exact_host_actions(
     qt_app, tmp_path, dark, monkeypatch

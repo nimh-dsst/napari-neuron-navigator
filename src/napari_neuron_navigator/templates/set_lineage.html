@@ -60,7 +60,7 @@ document.getElementById("show").onclick=()=>{const n=nodeMap.get(selected);if(ho
 document.getElementById("regenerate").onclick=()=>{const n=nodeMap.get(selected);if(host&&n?.kind==="set"&&!n.details?.deleted)host.regenerateSet(n.details.set_id,n.details.revision);};
 window.setLineageHost=value=>{host=value;if(selected)inspect(selected);};
 window.lineageState=()=>({selected,visible:[...visible],known:allNodes.map(n=>n.id),mode,showDeleted,positions:network.getPositions()});
-window.restoreLineageState=state=>{if(state){selected=state.selected||selected;mode=state.mode||"focus";showDeleted=state.showDeleted===undefined?showDeleted:state.showDeleted===true;document.getElementById("show-deleted").checked=showDeleted;const ids=new Set((state.visible||[]).filter(available)),known=new Set(state.known||[]);if(mode==="overview")for(const id of availableIds())ids.add(id);else for(const id of children(children(ids)))if(!known.has(id))ids.add(id);render(ids.size?ids:availableIds());inspect(selected);}};
+window.restoreLineageState=state=>{if(state){selected=state.selected===undefined?selected:state.selected;mode=state.mode||"focus";showDeleted=state.showDeleted===undefined?showDeleted:state.showDeleted===true;document.getElementById("show-deleted").checked=showDeleted;const ids=new Set((state.visible||[]).filter(available)),known=new Set(state.known||[]);if(mode==="overview")for(const id of availableIds())ids.add(id);else for(const id of children(children(ids)))if(!known.has(id))ids.add(id);render(ids.size?ids:availableIds());inspect(selected);}};
 window.lineageGraph={network,nodes,edges,allNodes,allEdges};
-focus();window.lineageReady=true;
+focus();if(window.initialLineageState)window.restoreLineageState(window.initialLineageState);window.lineageReady=true;
 </script></body></html>

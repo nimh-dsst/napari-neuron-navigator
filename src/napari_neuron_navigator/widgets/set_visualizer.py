@@ -36,6 +36,7 @@ QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 from qtpy.QtWebEngineCore import (
     QWebEnginePage,
     QWebEngineProfile,
+    QWebEngineScript,
     QWebEngineUrlRequestInterceptor,
 )
 from qtpy.QtWebEngineWidgets import QWebEngineView
@@ -176,6 +177,7 @@ class SetVisualizerWidget(QWidget):
         self.channel.registerObject("lineageHost", self.bridge)
         self.view.page().setWebChannel(self.channel)
         self.view.loadFinished.connect(self._loaded)
+        self._view_state_script = None
         self._saved_view_state = getattr(owner, "_set_lineage_view_state", {})
         self._revision = None
         self._refresh_timer = QTimer(self)
@@ -258,6 +260,26 @@ class SetVisualizerWidget(QWidget):
                 for n in graph.nodes
                 if n.kind == "set" and not n.details.get("deleted")
             }
+            # Install the snapshot before navigation so the new document can
+            # restore selection and visibility before declaring itself ready.
+            scripts = self.view.page().scripts()
+            if self._view_state_script is not None:
+                scripts.remove(self._view_state_script)
+            self._view_state_script = QWebEngineScript()
+            self._view_state_script.setName("lineage-view-state")
+            self._view_state_script.setInjectionPoint(
+                QWebEngineScript.InjectionPoint.DocumentCreation
+            )
+            self._view_state_script.setWorldId(
+                QWebEngineScript.ScriptWorldId.MainWorld.value
+            )
+            self._view_state_script.setRunsOnSubFrames(False)
+            self._view_state_script.setSourceCode(
+                "window.initialLineageState = "
+                + json.dumps(self._saved_view_state or None)
+                + ";"
+            )
+            scripts.insert(self._view_state_script)
             self._path.write_text(html, encoding="utf-8")
             self.view.load(QUrl.fromLocalFile(str(self._path)))
             self.status.setText(
@@ -291,10 +313,6 @@ class SetVisualizerWidget(QWidget):
             self.view.page().runJavaScript(
                 source
                 + "\nnew QWebChannel(qt.webChannelTransport,c=>window.setLineageHost(c.objects.lineageHost));"
-            )
-        if getattr(self, "_saved_view_state", None):
-            self.view.page().runJavaScript(
-                "window.restoreLineageState(" + json.dumps(self._saved_view_state) + ")"
             )
 
     def _item(self, identity, revision):
