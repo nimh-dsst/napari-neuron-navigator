@@ -9,9 +9,79 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+def windows_loader_report(executable: Path, prefix: Path) -> dict:
+    """Inspect the renderer's imports using the Windows runner's Visual C++ SDK."""
+    dll_directory = prefix / "Library" / "bin"
+    search = [
+        executable.parent,
+        Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32",
+        *map(Path, os.get_exec_path()),
+    ]
+    result = {
+        "executable": str(executable),
+        "exists": executable.is_file(),
+        "conda_dll_directory": str(dll_directory),
+        "conda_bin_on_path": str(dll_directory).casefold()
+        in {str(path).casefold() for path in search},
+        "imports": [],
+    }
+    visual_studio = (
+        Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+        / "Microsoft Visual Studio"
+    )
+    dumpbins = sorted(
+        visual_studio.glob("*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe")
+    )
+    if not dumpbins:
+        result["error"] = "Visual C++ dumpbin was not found"
+        return result
+    pending = [executable]
+    visited = set()
+    while pending and len(visited) < 80:
+        binary = pending.pop(0)
+        if binary.name.casefold() in visited:
+            continue
+        visited.add(binary.name.casefold())
+        completed = subprocess.run(
+            [str(dumpbins[-1]), "/DEPENDENTS", str(binary)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        for name in re.findall(
+            r"^\s+([\w.+-]+\.dll)\s*$", completed.stdout, re.MULTILINE | re.IGNORECASE
+        ):
+            if name.casefold().startswith(("api-ms-", "ext-ms-")):
+                continue
+            found = next(
+                (
+                    directory / name
+                    for directory in search
+                    if (directory / name).is_file()
+                ),
+                None,
+            )
+            conda = dll_directory / name
+            result["imports"].append(
+                {
+                    "binary": binary.name,
+                    "dll": name,
+                    "found": str(found) if found else None,
+                    "in_conda_bin": conda.is_file(),
+                }
+            )
+            resolved = found or (conda if conda.is_file() else None)
+            if resolved is not None and resolved.is_relative_to(prefix):
+                pending.append(resolved)
+    return result
 
 
 def main() -> int:
@@ -19,9 +89,17 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--early-contexts", action="store_true")
     parser.add_argument("--disable-gpu", action="store_true")
+    parser.add_argument("--inspect-loader", action="store_true")
+    parser.add_argument("--renderer-bin-on-path", action="store_true")
     parser.add_argument("--timeout", type=float, default=20)
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    if args.renderer_bin_on_path and sys.platform == "win32":
+        os.environ["PATH"] = (
+            str(Path(sys.prefix) / "Library" / "bin")
+            + os.pathsep
+            + os.environ.get("PATH", "")
+        )
     flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
     if args.disable_gpu:
         flags += " --disable-gpu"
@@ -98,6 +176,16 @@ def main() -> int:
         key: QLibraryInfo.path(getattr(QLibraryInfo.LibraryPath, key))
         for key in ("PrefixPath", "LibraryExecutablesPath", "DataPath")
     }
+    if args.inspect_loader and sys.platform == "win32":
+        executable = (
+            Path(report["qt_paths"]["LibraryExecutablesPath"])
+            / "QtWebEngineProcess.exe"
+        )
+        loader = windows_loader_report(executable, Path(sys.prefix))
+        (args.output_dir / "windows-loader.json").write_text(
+            json.dumps(loader, indent=2), encoding="utf-8"
+        )
+        print(json.dumps({"windows_loader": loader}), flush=True)
 
     class Page(QWebEnginePage):
         def javaScriptConsoleMessage(self, level, message, line_number, source_id):

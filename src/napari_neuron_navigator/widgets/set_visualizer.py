@@ -65,7 +65,12 @@ class _LineagePage(QWebEnginePage):
         )
 
     def _render_process_terminated(self, status, exit_code):
-        logger.error(
+        log = (
+            logger.debug
+            if status == self.RenderProcessTerminationStatus.NormalTerminationStatus
+            else logger.error
+        )
+        log(
             "Lineage browser renderer terminated: status=%s exit_code=%s url=%s",
             status.name,
             exit_code,

@@ -38,19 +38,11 @@ jobs:
       - name: Probe Windows WebEngine with current startup
         if: runner.os == 'Windows'
         continue-on-error: true
-        run: pixi run -e ci python scripts/diagnose_webengine.py --output-dir test-results/webengine-default
-      - name: Probe Windows WebEngine with early shared contexts
+        run: pixi run -e ci python scripts/diagnose_webengine.py --inspect-loader --output-dir test-results/webengine-default
+      - name: Probe Windows renderer DLL search path
         if: runner.os == 'Windows'
         continue-on-error: true
-        run: pixi run -e ci python scripts/diagnose_webengine.py --early-contexts --output-dir test-results/webengine-early-contexts
-      - name: Probe Windows WebEngine without GPU acceleration
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: pixi run -e ci python scripts/diagnose_webengine.py --disable-gpu --output-dir test-results/webengine-no-gpu
-      - name: Probe Windows WebEngine with early contexts and no GPU
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: pixi run -e ci python scripts/diagnose_webengine.py --early-contexts --disable-gpu --output-dir test-results/webengine-early-contexts-no-gpu
+        run: pixi run -e ci python scripts/diagnose_webengine.py --renderer-bin-on-path --output-dir test-results/webengine-renderer-path
       - name: Verify visible offline embedded lineage (Windows/macOS)
         if: runner.os != 'Linux'
         run: pixi run -e ci test-lineage-rendering --log-cli-level=INFO --junitxml=test-results/lineage-rendering.xml
