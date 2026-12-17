@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import tempfile
 from pathlib import Path
 
@@ -41,6 +42,43 @@ from qtpy.QtWebEngineWidgets import QWebEngineView
 
 from ..set_lineage import LineageGraph, build_set_lineage, set_node_id
 from ..set_lineage_html import render_set_lineage
+
+logger = logging.getLogger(__name__)
+
+
+class _LineagePage(QWebEnginePage):
+    """Keep browser failures visible in application and acceptance-test logs."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.loadingChanged.connect(self._loading_changed)
+        self.renderProcessTerminated.connect(self._render_process_terminated)
+
+    def _loading_changed(self, info):
+        logger.info(
+            "Lineage browser load: status=%s url=%s error=%s description=%s pid=%s",
+            info.status().name,
+            info.url().toString(),
+            info.errorCode(),
+            info.errorString(),
+            self.renderProcessPid(),
+        )
+
+    def _render_process_terminated(self, status, exit_code):
+        logger.error(
+            "Lineage browser renderer terminated: status=%s exit_code=%s url=%s",
+            status.name,
+            exit_code,
+            self.url().toString(),
+        )
+
+    def javaScriptConsoleMessage(self, level, message, line_number, source_id):
+        log = (
+            logger.error
+            if level == self.JavaScriptConsoleMessageLevel.ErrorMessageLevel
+            else logger.info
+        )
+        log("Lineage JavaScript: %s:%s: %s", source_id, line_number, message)
 
 
 class _OfflineOnly(QWebEngineUrlRequestInterceptor):
@@ -122,7 +160,7 @@ class SetVisualizerWidget(QWidget):
         self.view = QWebEngineView()
         layout.addWidget(self.view, 1)
         self._profile = QWebEngineProfile(QCoreApplication.instance())
-        self.view.setPage(QWebEnginePage(self._profile, self.view))
+        self.view.setPage(_LineagePage(self._profile, self.view))
         self.view.page().destroyed.connect(self._profile.deleteLater)
         self._offline = _OfflineOnly(self.view)
         self.view.page().profile().setUrlRequestInterceptor(self._offline)

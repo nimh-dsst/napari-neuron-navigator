@@ -35,15 +35,31 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb libnss3 libxkbcommon-x11-0 libxcb-cursor0 libegl1
       - name: Test query, transactions, and lineage independently of Qt
         run: pixi run -e ci test-compound-query --junitxml=test-results/compound-query.xml
+      - name: Probe Windows WebEngine with current startup
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pixi run -e ci python scripts/diagnose_webengine.py --output-dir test-results/webengine-default
+      - name: Probe Windows WebEngine with early shared contexts
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pixi run -e ci python scripts/diagnose_webengine.py --early-contexts --output-dir test-results/webengine-early-contexts
+      - name: Probe Windows WebEngine without GPU acceleration
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pixi run -e ci python scripts/diagnose_webengine.py --disable-gpu --output-dir test-results/webengine-no-gpu
+      - name: Probe Windows WebEngine with early contexts and no GPU
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pixi run -e ci python scripts/diagnose_webengine.py --early-contexts --disable-gpu --output-dir test-results/webengine-early-contexts-no-gpu
       - name: Verify visible offline embedded lineage (Windows/macOS)
         if: runner.os != 'Linux'
-        run: pixi run -e ci test-lineage-rendering --junitxml=test-results/lineage-rendering.xml
+        run: pixi run -e ci test-lineage-rendering --log-cli-level=INFO --junitxml=test-results/lineage-rendering.xml
       - name: Verify visible offline embedded lineage (Linux)
         if: runner.os == 'Linux'
         # GitHub's isolated runner restricts Chromium's user namespaces.
         env:
           QTWEBENGINE_DISABLE_SANDBOX: '1'
-        run: xvfb-run -a pixi run -e ci test-lineage-rendering --junitxml=test-results/lineage-rendering.xml
+        run: xvfb-run -a pixi run -e ci test-lineage-rendering --log-cli-level=INFO --junitxml=test-results/lineage-rendering.xml
       - name: Upload test evidence
         if: always()
         uses: actions/upload-artifact@v4

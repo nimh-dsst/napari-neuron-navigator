@@ -25,7 +25,13 @@ def javascript(view, source):
     timer.start(5000)
     loop.exec()
     timer.stop()
-    assert result, "WebEngine JavaScript callback timed out"
+    page = view.page()
+    assert result, (
+        f"WebEngine JavaScript callback timed out for {source!r}; "
+        f"url={page.url().toString()!r}, loading={page.isLoading()}, "
+        f"renderer_pid={page.renderProcessPid()}, "
+        f"lifecycle={page.lifecycleState().name}, visible={view.isVisible()}"
+    )
     return result[0]
 
 
