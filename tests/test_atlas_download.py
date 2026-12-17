@@ -12,7 +12,6 @@ import urllib.request
 import numpy as np
 import pytest
 import tifffile
-from brainglobe_atlasapi.core import Atlas
 
 from napari_neuron_navigator import atlas_download as downloads
 
@@ -106,6 +105,8 @@ def test_native_certificate_verification_is_scoped_to_opener():
 def test_download_installs_loadable_atlas_and_reports_progress(
     monkeypatch, tmp_path, atlas_files, length
 ):
+    from napari_neuron_navigator.workers import load_brainglobe_atlas
+
     archive = _archive(atlas_files)
     opener = _Opener(archive, length=length)
     monkeypatch.setattr(downloads, "_make_opener", lambda: opener)
@@ -119,7 +120,17 @@ def test_download_installs_loadable_atlas_and_reports_progress(
         fn_update=lambda completed, total: updates.append((completed, total)),
     )
     assert result == cache / FULL_NAME
-    atlas = Atlas(result)
+
+    def unexpected_network():
+        pytest.fail(
+            "A newly downloaded atlas must load from cache without network access"
+        )
+
+    monkeypatch.setattr(downloads, "_make_opener", unexpected_network)
+    atlas = load_brainglobe_atlas(
+        NAME, brainglobe_dir=cache, interm_download_dir=temporary
+    )
+    assert atlas.atlas_name == NAME
     assert atlas.resolution == (50, 50, 50)
     assert len(atlas.structures) == 1
     np.testing.assert_array_equal(atlas.annotation, np.ones((2, 2, 2)))

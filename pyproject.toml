@@ -24,7 +24,8 @@ dependencies = [
     "napari[pyqt6]>=0.9,<0.10",
     "numpy>=1.24",
     "matplotlib",
-    "brainglobe-atlasapi>=2.0",
+    # BrainGlobe 3 uses a different atlas format from our TIFF archive cache.
+    "brainglobe-atlasapi>=2.0,<3",
     "truststore>=0.10.5,<0.11",
     "pyarrow>=14.0",
     "duckdb>=0.9",
