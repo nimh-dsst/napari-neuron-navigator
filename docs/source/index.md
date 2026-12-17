@@ -256,6 +256,15 @@ source revision. The recipe records both inputs in order, and Set Lineage marks
 them **keep (A)** and **subtract (B)**. **Union Sets / Create Set** and
 **Intersect Sets / Create Set** remain available for combining selected sets.
 
+**Visualize Set Lineage** hides deleted sets and branches used only by them
+initially. Enable **Show deleted sets** to inspect the retained history; deleted
+sets appear gray with **[deleted]** and their Data actions are disabled. Current
+descendants remain visible when a parent is deleted, with a note in the recipe
+details explaining the hidden input. The checkbox choice survives refresh and
+saved view restoration. **Export Interactive HTML** keeps the displayed scope
+and checkbox choice, so a history export can hide and show its deleted sets
+offline.
+
 Project-owned query/annotation state is serialized separately from the source
 database. A project folder is required before loading data; recipes and completed
 operations save there automatically. The source Parquet stays external by

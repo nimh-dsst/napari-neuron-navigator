@@ -109,13 +109,69 @@ def test_criterion_edges_are_distinct_from_scope_edges():
     )
 
 
-def test_deleted_catalog_entries_and_regeneration_keep_logical_nodes():
+def test_deleted_sets_are_retained_in_history_and_pruned_from_current_view():
     project = branching_project()
     expected = build_set_lineage(project)
     project["head"] = "unrelated"
     project["saved_sets"]["sets"].pop()
     project["replays"] = {"attempt": {"kind": "rebuild", "status": "verified"}}
-    assert build_set_lineage(project) == expected
+    history = build_set_lineage(project)
+    assert history.edges == expected.edges
+    assert {n.id for n in history.nodes} == {n.id for n in expected.nodes}
+    deleted = next(n for n in history.nodes if n.id == set_node_id("child-4", "child-4"))
+    assert deleted.details["deleted"] is True
+    assert deleted.details["recipe"] == project["operations"]["child-4"]["published_set"]["recipe"]
+    current = history.without_deleted_sets()
+    assert len(current.nodes) == 11
+    assert len(current.edges) == 10
+    assert deleted.id not in {n.id for n in current.nodes}
+    assert "operation:child-4" not in {n.id for n in current.nodes}
+
+
+def test_deleted_parent_does_not_hide_current_descendants_or_invent_edges():
+    project = branching_project()
+    project["saved_sets"]["sets"].pop(0)
+    history = build_set_lineage(project)
+    current = history.without_deleted_sets()
+    assert {n.id for n in current.nodes} == {
+        identity for i in range(5)
+        for identity in (set_node_id(f"child-{i}", f"child-{i}"), f"operation:child-{i}")
+    }
+    assert len(current.edges) == 5
+    assert set(current.edges) <= set(history.edges)
+    assert all(e.source.startswith("operation:") for e in current.edges)
+
+
+def test_all_sets_deleted_yields_empty_current_graph_with_recoverable_history():
+    project = branching_project()
+    project["saved_sets"]["sets"].clear()
+    history = build_set_lineage(project)
+    assert len(history.nodes) == 13
+    assert history.without_deleted_sets().nodes == ()
+    assert history.without_deleted_sets().edges == ()
+
+
+def test_deletion_visibility_uses_identity_instead_of_reused_names():
+    project = branching_project()
+    project["saved_sets"]["sets"].pop()
+    graph = build_set_lineage(project)
+    assert {
+        n.details["set_id"] for n in graph.nodes if n.details.get("deleted")
+    } == {"child-4"}
+    assert len([n for n in graph.without_deleted_sets().nodes if n.kind == "set"]) == 5
+
+
+def test_clustering_remains_visible_when_its_input_set_is_deleted():
+    project = branching_project()
+    project["saved_sets"]["sets"].clear()
+    project["operations"]["cluster"] = {
+        "id": "cluster",
+        "source_id": "source",
+        "input_set": {"set_id": "A", "operation_id": "A"},
+        "assignment_bindings": [{"assignment_id": "run", "name": "Retained clustering"}],
+    }
+    graph = build_set_lineage(project).without_deleted_sets()
+    assert [n.id for n in graph.nodes] == ["assignment:run:cluster"]
 
 
 def test_missing_origins_are_visible():
@@ -142,9 +198,25 @@ def test_offline_html_escapes_user_text_and_has_no_remote_resources():
         "Show Ancestors",
         "Show Descendants",
         "Collapse Branch",
+        "Show deleted sets",
         "window.lineageReady=true",
     ]:
         assert text in html
+
+
+def test_html_default_scope_excludes_deletions_and_full_history_is_available():
+    project = branching_project()
+    project["saved_sets"]["sets"].pop()
+    graph = build_set_lineage(project)
+    html = render_set_lineage(graph)
+    assert "showDeleted=false" in html
+    assert "[deleted]" in html
+    current_ids = re.search(r"const currentNodeIds=new Set\((.*)\);", html).group(1)
+    assert "set:child-4:child-4" not in current_ids
+    assert "operation:child-4" not in current_ids
+    assert "set:child-3:child-3" in current_ids
+    assert '"deleted": true' in html
+    assert "showDeleted=true" in render_set_lineage(graph, show_deleted=True)
 
 
 def test_multiple_parents_and_clustering_criteria_have_exact_revision_edges():

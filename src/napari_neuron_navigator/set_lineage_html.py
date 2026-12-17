@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def render_set_lineage(
-    graph, *, focus_id="", dark=False, caption="Project set lineage"
+    graph, *, focus_id="", dark=False, caption="Project set lineage", show_deleted=False
 ):
     import pyvis
     from jinja2 import FileSystemLoader
@@ -41,14 +41,19 @@ def render_set_lineage(
     )
     for node in graph.nodes:
         label = textwrap.fill(node.label, width=32, max_lines=3, placeholder="…")
+        deleted = node.details.get("deleted", False)
+        if deleted:
+            label += "\n[deleted]"
         if node.count is not None:
             label += f"\n{node.count:,} neurons"
         network.add_node(
             node.id,
             label=label,
             shape=shapes[node.kind],
-            color=palette[node.kind],
-            title=html.escape(f"{node.label} · {node.status}"),
+            color="#adb2b9" if deleted else palette[node.kind],
+            title=html.escape(
+                f"{node.label} · {node.status}" + (" · deleted" if deleted else "")
+            ),
             fullName=node.label,
             kind=node.kind,
             details=node.details,
@@ -105,5 +110,7 @@ def render_set_lineage(
         caption=caption,
         background=background,
         foreground=foreground,
+        current_node_ids=[n.id for n in graph.without_deleted_sets().nodes],
+        show_deleted=show_deleted,
     )
     return network.generate_html()

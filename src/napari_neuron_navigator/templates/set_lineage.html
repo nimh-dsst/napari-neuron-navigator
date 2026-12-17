@@ -16,6 +16,7 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.5}main{display:fle
 <nav>
 <button id="fit">Fit Graph</button><input id="search" aria-label="Find a set or operation" placeholder="Find a set or operation…">
 <button id="overview">Project Overview</button><button id="focus">Focus on Selected Set</button>
+<label><input id="show-deleted" type="checkbox">Show deleted sets</label>
 <button id="ancestors">Show Ancestors</button><button id="descendants">Show Descendants</button>
 <button id="expand">Expand Branch</button><button id="collapse">Collapse Branch</button>
 </nav>
@@ -29,31 +30,37 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.5}main{display:fle
 "use strict";
 const allNodes={{ nodes | tojson }}, allEdges={{ edges | tojson }};
 const nodeMap=new Map(allNodes.map(n=>[n.id,n]));
+const currentNodeIds=new Set({{ current_node_ids | tojson }});
 const forward=new Map(), backward=new Map();
 for(const e of allEdges){if(!forward.has(e.from))forward.set(e.from,[]);forward.get(e.from).push(e.to);if(!backward.has(e.to))backward.set(e.to,[]);backward.get(e.to).push(e.from);}
 const nodes=new vis.DataSet(), edges=new vis.DataSet();
 const network=new vis.Network(document.getElementById("graph"),{nodes,edges},{{ options | safe }});
-let selected={{ focus_id | tojson }}, visible=new Set(), host=null, mode="focus";
+let selected={{ focus_id | tojson }}, visible=new Set(), host=null, mode="focus", showDeleted={{ show_deleted | tojson }};
 const status=document.getElementById("status");
-function closure(ids,reverse){const found=new Set(ids), pending=[...ids], links=reverse?backward:forward;while(pending.length){for(const id of links.get(pending.pop())||[]){if(!found.has(id)){found.add(id);pending.push(id);}}}return found;}
-function render(ids){visible=new Set(ids);nodes.clear();edges.clear();nodes.add(allNodes.filter(n=>visible.has(n.id)));edges.add(allEdges.filter(e=>visible.has(e.from)&&visible.has(e.to)));status.textContent=visible.size+" of "+allNodes.length+" nodes shown · "+(allNodes.length-visible.size)+" hidden";network.fit({animation:false});}
-function children(ids){const result=new Set(ids);for(const e of allEdges)if(ids.has(e.from))result.add(e.to);return result;}
-function focus(){if(!nodeMap.has(selected)){render(allNodes.map(n=>n.id));return;}const ids=closure([selected],true);for(const n of children(children(new Set([selected]))))ids.add(n);render(ids);inspect(selected);}
-function inspect(id){selected=id;const node=nodeMap.get(id);if(!node)return;document.getElementById("name").textContent=node.fullName;const detail=node.details||{};const lines=["Type: "+node.kind,"Status: "+node.status];if(node.count!==null)lines.push("Neurons: "+node.count);if(detail.expression)lines.push("Expression: "+detail.expression);if(detail.set_id)lines.push("Set ID: "+detail.set_id,"Revision: "+detail.revision);if(detail.source_id)lines.push("Source: "+detail.source_id);const p=detail.parameters||{};if(p.scope_count!==null&&p.scope_count!==undefined)lines.push("Input neurons: "+p.scope_count);if(p.scope_revision)lines.push("Parent revision: "+p.scope_revision);if(p.manual_edit_count)lines.push("Explicit membership edits: "+p.manual_edit_count);for(const binding of p.input_revisions||[])lines.push("Input revision: "+(binding.revision||binding.operation_id));if(detail.runtime_seconds!==null&&detail.runtime_seconds!==undefined)lines.push("Runtime: "+detail.runtime_seconds.toFixed(3)+" s");for(const name of ["started_at","finished_at"])if(detail[name])lines.push(name.replaceAll("_"," ")+": "+detail[name]);document.getElementById("details").textContent="\n"+lines.join("\n");for(const name of ["show","regenerate"])document.getElementById(name).disabled=!(host&&node.kind==="set");}
+function available(id){return nodeMap.has(id)&&(showDeleted||currentNodeIds.has(id));}
+function availableIds(){return allNodes.filter(n=>available(n.id)).map(n=>n.id);}
+function closure(ids,reverse){const found=new Set([...ids].filter(available)), pending=[...found], links=reverse?backward:forward;while(pending.length){for(const id of links.get(pending.pop())||[]){if(available(id)&&!found.has(id)){found.add(id);pending.push(id);}}}return found;}
+function render(ids){visible=new Set([...ids].filter(available));nodes.clear();edges.clear();nodes.add(allNodes.filter(n=>visible.has(n.id)));edges.add(allEdges.filter(e=>visible.has(e.from)&&visible.has(e.to)));const total=availableIds().length,deleted=allNodes.filter(n=>n.details?.deleted).length;status.textContent=visible.size+" of "+total+" nodes shown · "+(total-visible.size)+" hidden"+(!showDeleted&&deleted?" · "+deleted+" deleted sets hidden; enable Show deleted sets for complete history.":"");network.fit({animation:false});}
+function children(ids){const result=new Set([...ids].filter(available));for(const e of allEdges)if(ids.has(e.from)&&available(e.from)&&available(e.to))result.add(e.to);return result;}
+function clearInspection(){selected="";document.getElementById("name").textContent="Select a node";document.getElementById("details").textContent="";for(const name of ["show","regenerate"])document.getElementById(name).disabled=true;network.unselectAll();}
+function focus(){if(!available(selected)){clearInspection();render(availableIds());return;}const ids=closure([selected],true);for(const n of children(children(new Set([selected]))))ids.add(n);render(ids);inspect(selected);}
+function inspect(id){const node=nodeMap.get(id);if(!node||!available(id)){clearInspection();return;}selected=id;document.getElementById("name").textContent=node.fullName+(node.details?.deleted?" [deleted]":"");const detail=node.details||{};const lines=["Type: "+node.kind,"Status: "+node.status];if(detail.deleted)lines.push("Deleted from saved sets; retained for provenance.");if(!showDeleted&&(backward.get(id)||[]).some(parent=>nodeMap.get(parent)?.details?.deleted))lines.push("Deleted set inputs are hidden. Enable Show deleted sets for complete history.");if(node.count!==null)lines.push("Neurons: "+node.count);if(detail.expression)lines.push("Expression: "+detail.expression);if(detail.set_id)lines.push("Set ID: "+detail.set_id,"Revision: "+detail.revision);if(detail.source_id)lines.push("Source: "+detail.source_id);const p=detail.parameters||{};if(p.scope_count!==null&&p.scope_count!==undefined)lines.push("Input neurons: "+p.scope_count);if(p.scope_revision)lines.push("Parent revision: "+p.scope_revision);if(p.manual_edit_count)lines.push("Explicit membership edits: "+p.manual_edit_count);for(const binding of p.input_revisions||[])lines.push("Input revision: "+(binding.revision||binding.operation_id));if(detail.runtime_seconds!==null&&detail.runtime_seconds!==undefined)lines.push("Runtime: "+detail.runtime_seconds.toFixed(3)+" s");for(const name of ["started_at","finished_at"])if(detail[name])lines.push(name.replaceAll("_"," ")+": "+detail[name]);document.getElementById("details").textContent="\n"+lines.join("\n");for(const name of ["show","regenerate"])document.getElementById(name).disabled=!(host&&node.kind==="set"&&!detail.deleted);}
 network.on("selectNode",event=>{if(event.nodes.length)inspect(event.nodes[0]);});
 document.getElementById("fit").onclick=()=>network.fit({animation:false});
-document.getElementById("overview").onclick=()=>{mode="overview";render(allNodes.map(n=>n.id));};
+document.getElementById("overview").onclick=()=>{mode="overview";render(availableIds());};
+document.getElementById("show-deleted").checked=showDeleted;
+document.getElementById("show-deleted").onchange=event=>{showDeleted=event.target.checked;if(mode==="overview"){render(availableIds());inspect(selected);}else focus();};
 document.getElementById("focus").onclick=()=>{mode="focus";focus();};
 document.getElementById("ancestors").onclick=()=>render(new Set([...visible,...closure([selected],true)]));
 document.getElementById("descendants").onclick=()=>render(new Set([...visible,...closure([selected],false)]));
 document.getElementById("expand").onclick=()=>render(new Set([...visible,...children(children(new Set([selected])))]));
 document.getElementById("collapse").onclick=()=>{const branch=closure([selected],false);branch.delete(selected);for(const e of allEdges)if(branch.has(e.to)&&!branch.has(e.from)&&e.from!==selected)for(const n of closure([e.to],false))branch.delete(n);render([...visible].filter(n=>!branch.has(n)));};
-document.getElementById("search").oninput=event=>{const text=event.target.value.toLocaleLowerCase();if(!text)return;const node=allNodes.find(n=>n.fullName.toLocaleLowerCase().includes(text));if(node){if(!visible.has(node.id))render(new Set([...visible,node.id]));network.selectNodes([node.id]);network.focus(node.id,{scale:1,animation:false});inspect(node.id);}};
-document.getElementById("show").onclick=()=>{const n=nodeMap.get(selected);if(host&&n.kind==="set")host.showSet(n.details.set_id,n.details.revision);};
-document.getElementById("regenerate").onclick=()=>{const n=nodeMap.get(selected);if(host&&n.kind==="set")host.regenerateSet(n.details.set_id,n.details.revision);};
+document.getElementById("search").oninput=event=>{const text=event.target.value.toLocaleLowerCase();if(!text)return;const node=allNodes.find(n=>available(n.id)&&n.fullName.toLocaleLowerCase().includes(text));if(node){if(!visible.has(node.id))render(new Set([...visible,node.id]));network.selectNodes([node.id]);network.focus(node.id,{scale:1,animation:false});inspect(node.id);}};
+document.getElementById("show").onclick=()=>{const n=nodeMap.get(selected);if(host&&n?.kind==="set"&&!n.details?.deleted)host.showSet(n.details.set_id,n.details.revision);};
+document.getElementById("regenerate").onclick=()=>{const n=nodeMap.get(selected);if(host&&n?.kind==="set"&&!n.details?.deleted)host.regenerateSet(n.details.set_id,n.details.revision);};
 window.setLineageHost=value=>{host=value;if(selected)inspect(selected);};
-window.lineageState=()=>({selected,visible:[...visible],known:allNodes.map(n=>n.id),mode,positions:network.getPositions()});
-window.restoreLineageState=state=>{if(state){selected=state.selected||selected;mode=state.mode||"focus";const ids=new Set((state.visible||[]).filter(id=>nodeMap.has(id))),known=new Set(state.known||[]);if(mode==="overview")for(const n of allNodes)ids.add(n.id);else for(const id of children(children(ids)))if(!known.has(id))ids.add(id);render(ids.size?ids:allNodes.map(n=>n.id));inspect(selected);}};
+window.lineageState=()=>({selected,visible:[...visible],known:allNodes.map(n=>n.id),mode,showDeleted,positions:network.getPositions()});
+window.restoreLineageState=state=>{if(state){selected=state.selected||selected;mode=state.mode||"focus";showDeleted=state.showDeleted===undefined?showDeleted:state.showDeleted===true;document.getElementById("show-deleted").checked=showDeleted;const ids=new Set((state.visible||[]).filter(available)),known=new Set(state.known||[]);if(mode==="overview")for(const id of availableIds())ids.add(id);else for(const id of children(children(ids)))if(!known.has(id))ids.add(id);render(ids.size?ids:availableIds());inspect(selected);}};
 window.lineageGraph={network,nodes,edges,allNodes,allEdges};
 focus();window.lineageReady=true;
 </script></body></html>

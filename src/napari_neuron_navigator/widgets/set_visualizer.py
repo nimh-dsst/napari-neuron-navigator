@@ -213,7 +213,7 @@ class SetVisualizerWidget(QWidget):
             self.bridge.allowed = {
                 (n.details["set_id"], n.details["revision"])
                 for n in graph.nodes
-                if n.kind == "set"
+                if n.kind == "set" and not n.details.get("deleted")
             }
             self._path.write_text(html, encoding="utf-8")
             self.view.load(QUrl.fromLocalFile(str(self._path)))
@@ -292,6 +292,7 @@ class SetVisualizerWidget(QWidget):
                 render_set_lineage(
                     graph,
                     caption=f"Set lineage export · {len(graph.nodes)} nodes in displayed scope",
+                    show_deleted=bool((state or {}).get("showDeleted", False)),
                 ),
                 encoding="utf-8",
             )

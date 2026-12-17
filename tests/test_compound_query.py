@@ -366,6 +366,35 @@ def test_set_difference_rejects_invalid_inputs_without_publishing(
     assert len(workflow.store.data["operations"]) == operation_count
 
 
+def test_deleted_set_history_survives_restart_but_is_hidden_from_current_lineage(
+    population_workflow, source
+):
+    from napari_neuron_navigator.neuron_provenance import state_members
+    from napari_neuron_navigator.provenance_replay import RecipeReplay
+    from napari_neuron_navigator.provenance_store import ProvenanceStore
+    from napari_neuron_navigator.set_lineage import build_set_lineage, set_node_id
+
+    workflow, state = population_workflow
+    parent, _, _ = publish(workflow, source)
+    child = workflow.edit_set_members(parent, ["a/shared"], operation="retain")
+    workflow.select_saved_set(parent)
+    with workflow.change("set.delete", {"set_id": child.set_id}):
+        state["neuron_sets"]["sets"] = [
+            s for s in state["neuron_sets"]["sets"] if s["set_id"] != child.set_id
+        ]
+    folder = workflow.store.folder
+    workflow.store.close()
+    workflow.attach(ProvenanceStore.open(folder))
+    assert workflow.saved_sets().get(child.set_id) is None
+    history = build_set_lineage(workflow.store.data)
+    identity = set_node_id(child.set_id, child.recipe["revision"])
+    assert next(n for n in history.nodes if n.id == identity).details["deleted"]
+    assert identity not in {n.id for n in history.without_deleted_sets().nodes}
+    rebuilt = RecipeReplay(workflow.store).recall(child.recipe, rebuild=True)
+    assert state_members(rebuilt) == child.members
+    assert workflow.saved_sets().get(child.set_id) is None
+
+
 def test_publication_failure_preserves_selection_and_catalog(
     population_workflow, source, monkeypatch
 ):

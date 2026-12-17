@@ -253,3 +253,148 @@ def test_large_focused_graph_navigation_stays_responsive(qt_app, tmp_path):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_deleted_set_visibility_refresh_navigation_and_offline_export(
+    qt_app, tmp_path, monkeypatch
+):
+    from qtpy.QtCore import QCoreApplication, QEvent, QUrl
+    from qtpy.QtWebEngineWidgets import QWebEngineView
+    from qtpy.QtWidgets import QFileDialog, QWidget
+
+    from napari_neuron_navigator.widgets.set_visualizer import SetVisualizerWidget
+    from tests.test_set_lineage import branching_project
+
+    project = branching_project()
+    project["saved_sets"]["sets"][-1]["name"] = "Deleted test population"
+    owner = QWidget()
+    owner._workflow = SimpleNamespace(
+        store=SimpleNamespace(data=project, project_id="deletion-test")
+    )
+    items = {
+        item["set_id"]: SimpleNamespace(**item)
+        for item in project["saved_sets"]["sets"]
+    }
+    owner._workflow.saved_sets = lambda: SimpleNamespace(get=items.get)
+    calls = []
+    owner._recall_recipe_set = lambda *args, **kwargs: calls.append((args, kwargs))
+    widget = SetVisualizerWidget(owner, selected_set=items["A"], parent=owner)
+    standalone = QWebEngineView(owner)
+    widget.resize(1450, 850)
+    owner.show()
+    widget.show()
+    deleted_id = "set:child-4:child-4"
+    try:
+        wait_until(qt_app, lambda: widget.graph is not None and widget.thread is None)
+        wait_until(qt_app, lambda: javascript(widget.view, "window.lineageReady===true"))
+        assert javascript(widget.view, "document.getElementById('show-deleted').checked") is False
+        javascript(
+            widget.view,
+            "window.restoreLineageState({selected:'set:child-4:child-4',mode:'overview'})",
+        )
+        project["saved_sets"]["sets"].pop()
+        del items["child-4"]
+        # The live timer detects catalog deletion and the prior focused node is cleared.
+        wait_until(
+            qt_app,
+            lambda: javascript(
+                widget.view,
+                "window.lineageReady && window.lineageGraph.allNodes.find(n=>n.id==='set:child-4:child-4').details.deleted===true",
+            ) is True,
+        )
+        assert javascript(widget.view, "window.lineageGraph.nodes.length") == 11
+        assert javascript(widget.view, "window.lineageState().selected") == ""
+        assert javascript(widget.view, "document.getElementById('show').disabled") is True
+        assert ("child-4", "child-4") not in widget.bridge.allowed
+        widget.bridge.showSet("child-4", "child-4")
+        assert calls == []
+        javascript(widget.view, "document.getElementById('show-deleted').click()")
+        assert javascript(widget.view, "window.lineageGraph.nodes.length") == 13
+        assert javascript(widget.view, "window.lineageState().showDeleted") is True
+        javascript(
+            widget.view,
+            "window.restoreLineageState({selected:'set:child-4:child-4',mode:'overview',showDeleted:true})",
+        )
+        assert javascript(widget.view, "document.getElementById('name').textContent").endswith("[deleted]")
+        assert javascript(widget.view, "document.getElementById('show').disabled") is True
+        assert javascript(widget.view, "document.getElementById('regenerate').disabled") is True
+        # Export keeps the chosen history mode and works without a plugin host.
+        exported = tmp_path / "deleted-lineage.html"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(exported), "HTML"))
+        widget.export_html()
+        wait_until(qt_app, exported.exists)
+        standalone.resize(1200, 700)
+        standalone.show()
+        standalone.load(QUrl.fromLocalFile(str(exported)))
+        wait_until(qt_app, lambda: javascript(standalone, "window.lineageReady===true"))
+        assert javascript(standalone, "window.lineageGraph.nodes.length") == 13
+        assert javascript(standalone, "document.getElementById('show-deleted').checked") is True
+        javascript(standalone, "document.getElementById('show-deleted').click()")
+        assert javascript(standalone, "window.lineageGraph.nodes.length") == 11
+        # Every navigation route respects the default filter, including search and restore.
+        javascript(widget.view, "document.getElementById('show-deleted').click()")
+        for control in ("overview", "focus", "ancestors", "descendants", "expand", "collapse"):
+            javascript(widget.view, f"document.getElementById('{control}').click()")
+            assert javascript(widget.view, f"window.lineageGraph.nodes.get('{deleted_id}')") is None
+        javascript(
+            widget.view,
+            "const search=document.getElementById('search');search.value='Deleted test population';search.dispatchEvent(new Event('input'));",
+        )
+        assert javascript(widget.view, f"window.lineageGraph.nodes.get('{deleted_id}')") is None
+        javascript(
+            widget.view,
+            "window.restoreLineageState({selected:'set:child-4:child-4',visible:['set:child-4:child-4'],showDeleted:false})",
+        )
+        assert javascript(widget.view, f"window.lineageGraph.nodes.get('{deleted_id}')") is None
+        # Enabling the history view survives a live graph refresh.
+        javascript(widget.view, "document.getElementById('show-deleted').click()")
+        project["saved_sets"]["sets"][0]["name"] = "Renamed surviving set"
+        widget.refresh()
+        wait_until(
+            qt_app,
+            lambda: widget.thread is None and javascript(
+                widget.view,
+                "window.lineageGraph?.allNodes.find(n=>n.id==='set:A:A').fullName==='Renamed surviving set'",
+            ) is True,
+        )
+        wait_until(qt_app, lambda: javascript(widget.view, "window.lineageState().showDeleted") is True)
+        assert javascript(widget.view, f"window.lineageGraph.nodes.get('{deleted_id}')") is not None
+        javascript(widget.view, "document.getElementById('show-deleted').click()")
+        project["saved_sets"]["sets"].pop(0)
+        del items["A"]
+        wait_until(
+            qt_app,
+            lambda: javascript(
+                widget.view,
+                "window.lineageGraph.allNodes.find(n=>n.id==='set:A:A').details.deleted===true",
+            ) is True,
+        )
+        wait_until(qt_app, lambda: javascript(widget.view, "window.lineageGraph.nodes.length") == 8)
+        javascript(
+            widget.view,
+            "window.restoreLineageState({selected:'operation:child-0',mode:'overview',showDeleted:false})",
+        )
+        assert "Deleted set inputs are hidden" in javascript(widget.view, "document.getElementById('details').textContent")
+        javascript(widget.view, "document.getElementById('show-deleted').click()")
+        from qtpy.QtTest import QTest
+
+        QTest.qWait(250)
+        capture = Path(os.environ.get("NN_TEST_ARTIFACT_DIR", str(tmp_path)))
+        capture.mkdir(parents=True, exist_ok=True)
+        assert widget.grab().save(str(capture / "deleted-set-history.png"))
+        javascript(widget.view, "document.getElementById('show-deleted').click()")
+        project["saved_sets"]["sets"].clear()
+        items.clear()
+        wait_until(qt_app, lambda: javascript(widget.view, "window.lineageGraph.nodes.length") == 0)
+        assert "6 deleted sets hidden" in javascript(widget.view, "document.getElementById('status').textContent")
+        javascript(widget.view, "document.getElementById('show-deleted').click()")
+        assert javascript(widget.view, "window.lineageGraph.nodes.length") == 13
+    finally:
+        widget.close()
+        standalone.close()
+        standalone.deleteLater()
+        owner.close()
+        owner.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

@@ -38,6 +38,29 @@ class LineageGraph:
             "edges": [asdict(e) for e in self.edges],
         }
 
+    def without_deleted_sets(self):
+        """Keep current populations and their visible inputs, stopping at deletions."""
+        deleted = {n.id for n in self.nodes if n.details.get("deleted")}
+        if not deleted:
+            return self
+        parents = {}
+        for edge in self.edges:
+            parents.setdefault(edge.target, []).append(edge.source)
+        kept = {
+            n.id for n in self.nodes
+            if n.kind in {"set", "assignment"} and n.id not in deleted
+        }
+        pending = list(kept)
+        while pending:
+            for identity in parents.get(pending.pop(), ()):
+                if identity not in deleted and identity not in kept:
+                    kept.add(identity)
+                    pending.append(identity)
+        return LineageGraph(
+            tuple(n for n in self.nodes if n.id in kept),
+            tuple(e for e in self.edges if e.source in kept and e.target in kept),
+        )
+
     def neighborhood(
         self, selected, *, ancestors=True, descendants=False, immediate_children=True
     ):
@@ -77,6 +100,9 @@ def build_set_lineage(project, *, region_structures=None):
     """Read all catalog roots and published operations, independent of head."""
     nodes, edges = {}, set()
     operations = project.get("operations", {})
+    current_set_ids = {
+        item["set_id"] for item in project.get("saved_sets", {}).get("sets", ())
+    }
     sets = {}
     for operation in operations.values():
         item = operation.get("published_set")
@@ -152,6 +178,7 @@ def build_set_lineage(project, *, region_structures=None):
             item["name"],
             {
                 "set_id": identity,
+                "deleted": identity not in current_set_ids,
                 "revision": revision,
                 "recipe": recipe,
                 "source_id": recipe.get("source_id"),

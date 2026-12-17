@@ -3553,6 +3553,8 @@ union/intersection/subtraction, and Search. Subtraction keeps the members of one
 set that are absent from another. Recall loads members with current annotations.
 Regeneration verifies historical recipes before destructive source-wide
 annotation restoration. Set Lineage visualizes the durable population graph.
+Deleted sets are hidden initially; **Show deleted sets** includes their retained
+provenance for inspection.
 
 **Prerequisites**
 
@@ -3638,11 +3640,30 @@ annotation restoration. Set Lineage visualizes the durable population graph.
     **Expected:** Exact set references reach the controller, shared inputs stay
     identifiable, hidden counts update, and focus/expanded branches survive.
     Inspecting a recipe does not execute it.
-13. **Action:** **Export Interactive HTML** and open it with networking disabled.
+13. **Action:** Recall a surviving set, select a different leaf set in **Sets**,
+    and **Delete Set**. Keep Set Lineage open, then use **Project Overview**,
+    search, and the branch controls. Enable **Show deleted sets**, inspect the
+    deleted set, and disable the checkbox again. Repeat after deleting a parent
+    of a surviving set; reopen the project and inspect lineage.
+    **Expected:** The view refreshes automatically. With **Show deleted sets**
+    off initially, deleted sets and branches used only by them stay hidden in
+    all navigation modes. Current descendants remain visible; recipe details
+    identify hidden deleted inputs rather than drawing a new parent connection.
+    Enabling the checkbox restores the recorded graph, marks deleted sets gray
+    with `[deleted]`, and preserves their recorded details. Their **Show in
+    Data** and **Regenerate Set — Restore Historical Annotations** buttons are
+    disabled. Disabling hides them again and clears a deleted selection. The
+    checkbox choice survives refresh and saved view restoration. If every set
+    is deleted, the initial view is empty (retained clustering may still
+    appear); the history view still shows the recorded provenance.
+14. **Action:** **Export Interactive HTML** and open it with networking disabled,
+    once with **Show deleted sets** off and once with it on.
     Reopen the project and inspect lineage again.
     **Expected:** Export retains displayed scope, labels/details and navigation
-    offline; plugin host actions stay disabled in standalone HTML. Saved records
-    rebuild lineage without scanning source nodes.
+    offline, including the checkbox choice. The history export lets the reader
+    hide and show its included deleted sets. A current-only export omits deleted
+    branches. Plugin host actions stay disabled in standalone HTML. Saved
+    records rebuild lineage without scanning source nodes.
 
 **Manual verification**
 
@@ -3655,6 +3676,11 @@ annotation restoration. Set Lineage visualizes the durable population graph.
   IDs, cancellation, invalid inputs, lineage roles, and regeneration after
   reopening without cached Data states. The subtraction workflow has not been
   manually exercised in napari.
+  Scripted desktop WebEngine checks on 2026-12-17 passed deletion refresh,
+  visibility toggling, all navigation modes, deleted-parent notes, an empty
+  catalog, view restoration, and offline export. Graph and durable-project
+  tests cover retained deletion records after reopening. These checks do not
+  mark the complete manual workflow as passed.
   Repeat with a new destination:
   `pixi run python scripts/verify_set_recipe_workflow.py --source isocortex_total_right_brainglobe_flatmap.parquet --output /private/tmp/compound-set-check`.
 
