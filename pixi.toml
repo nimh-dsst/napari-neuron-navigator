@@ -54,6 +54,12 @@ truststore = ">=0.10.5,<0.11"
 # Linux needs mesa for headless OpenGL
 mesalib = ">=21.0"
 
+[target.win-64.activation.env]
+# The sandboxed QtWebEngineProcess cannot load the env's DLLs on Windows and
+# exits with 0xC0000135 (DLL not found), so the set lineage view never loads.
+# The view only renders a local file and blocks all network requests.
+QTWEBENGINE_DISABLE_SANDBOX = "1"
+
 [feature.dev.dependencies]
 pre-commit = ">=3.0"
 ruff = ">=0.1"
