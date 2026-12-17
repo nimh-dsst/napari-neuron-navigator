@@ -39,10 +39,18 @@ jobs:
         if: runner.os == 'Windows'
         continue-on-error: true
         run: pixi run -e ci python scripts/diagnose_webengine.py --inspect-loader --output-dir test-results/webengine-default
-      - name: Probe Windows renderer DLL search path
+      - name: Probe Windows renderer access to the Qt runtime
         if: runner.os == 'Windows'
         continue-on-error: true
-        run: pixi run -e ci python scripts/diagnose_webengine.py --renderer-bin-on-path --output-dir test-results/webengine-renderer-path
+        shell: pwsh
+        run: |
+          $qtRuntime = pixi run -e ci python -c "from qtpy.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.PrefixPath))"
+          icacls "$qtRuntime\bin\Qt6WebEngineCore.dll"
+          # The renderer uses an AppContainer token; keep its sandbox enabled
+          # while allowing its package identities to read the Qt runtime.
+          icacls "$qtRuntime" /grant "*S-1-15-2-1:(OI)(CI)(RX)" "*S-1-15-2-2:(OI)(CI)(RX)" /T /C /Q
+          if ($LASTEXITCODE -ne 0) { throw "Could not grant sandboxed renderer access to the Qt runtime" }
+          pixi run -e ci python scripts/diagnose_webengine.py --output-dir test-results/webengine-sandbox-access
       - name: Verify visible offline embedded lineage (Windows/macOS)
         if: runner.os != 'Linux'
         run: pixi run -e ci test-lineage-rendering --log-cli-level=INFO --junitxml=test-results/lineage-rendering.xml
