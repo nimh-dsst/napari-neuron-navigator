@@ -410,20 +410,31 @@ class SavedPopulationWorkflow:
         )
 
     def combine_saved_sets(self, items, *, operation="union", name=""):
+        """Save a combination; difference keeps the first set minus the second."""
         self.require_project(source=True)
-        if operation not in {"union", "intersection"} or len(items) < 2:
-            raise ProvenanceError("Choose at least two sets and union or intersection.")
+        if operation not in {"union", "intersection", "difference"}:
+            raise ProvenanceError("Choose union, intersection, or difference.")
+        if operation == "difference" and len(items) != 2:
+            raise ProvenanceError("Choose exactly two sets to subtract (A − B).")
+        if len(items) < 2:
+            raise ProvenanceError("Choose at least two sets for union or intersection.")
         if any(item is None for item in items):
             raise ProvenanceError(
                 "A selected set is unavailable. Refresh the list and choose its inputs again."
+            )
+        if any(item.recipe is None or item.members is None for item in items):
+            raise ProvenanceError(
+                "Set operations require saved sets with recorded membership."
             )
         source = self.store.data["active_source"]
         if any(item.recipe["source_id"] != source for item in items):
             raise ProvenanceError("Set operations require the same source revision.")
         groups = [set(item.members) for item in items]
-        members = (
-            set.union(*groups) if operation == "union" else set.intersection(*groups)
-        )
+        members = {
+            "union": set.union,
+            "intersection": set.intersection,
+            "difference": set.difference,
+        }[operation](*groups)
         return self._publish_population(
             members,
             kind="set.combine",
@@ -431,7 +442,14 @@ class SavedPopulationWorkflow:
                 QueryGroup(
                     "any" if operation == "union" else "all",
                     tuple(
-                        QueryCondition("set", "in", (item.set_id,)) for item in items
+                        QueryCondition(
+                            "set",
+                            "not_in"
+                            if operation == "difference" and index > 0
+                            else "in",
+                            (item.set_id,),
+                        )
+                        for index, item in enumerate(items)
                     ),
                 )
             ),

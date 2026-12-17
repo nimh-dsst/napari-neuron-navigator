@@ -76,6 +76,7 @@ class NeuronSetsWidget(QWidget):
             ("Create Set Heatmap", self.create_heatmap),
             ("Rename Set…", self.rename_set),
             ("Delete Set", self.delete_set),
+            ("Add Neurons / Create Child Set", self.add_neurons),
         )
         for group in (actions[:3], actions[3:]):
             row = QHBoxLayout()
@@ -88,7 +89,7 @@ class NeuronSetsWidget(QWidget):
         for title, callback in [
             ("Union Sets / Create Set", lambda: self.combine_sets("union")),
             ("Intersect Sets / Create Set", lambda: self.combine_sets("intersection")),
-            ("Add Neurons / Create Child Set", self.add_neurons),
+            ("Subtract Sets / Create Set", lambda: self.combine_sets("difference")),
         ]:
             button = QPushButton(title)
             button.clicked.connect(callback)
@@ -243,16 +244,46 @@ class NeuronSetsWidget(QWidget):
             )
 
     def combine_sets(self, operation):
-        identities = {
+        identities = [
             self.summary_table.item(index.row(), 0).data(Qt.UserRole)
-            for index in self.summary_table.selectionModel().selectedRows()
-        }
+            for index in sorted(
+                self.summary_table.selectionModel().selectedRows(), key=lambda i: i.row()
+            )
+        ]
         try:
             flow = self.table._workflow
             items = [self._definition(identity) for identity in identities]
+            if operation == "difference":
+                from qtpy.QtWidgets import QInputDialog
+
+                if len(items) != 2:
+                    raise ValueError("Select exactly two sets to subtract (A − B).")
+                if any(item is None for item in items):
+                    raise ValueError("A selected set is unavailable. Refresh the list.")
+                directions = [
+                    f"{items[0].name} − {items[1].name}",
+                    f"{items[1].name} − {items[0].name}",
+                ]
+                direction, accepted = QInputDialog.getItem(
+                    self,
+                    "Subtract Sets",
+                    "A − B keeps members of A that are absent from B.\n"
+                    "Choose the subtraction direction:",
+                    directions,
+                    0,
+                    False,
+                )
+                if not accepted:
+                    return
+                if direction == directions[1]:
+                    items.reverse()
             result = flow.combine_saved_sets(items, operation=operation)
             flow.select_saved_set(result)
             self.changed.emit()
+            count = len(result.members)
+            self.status.setText(
+                f"Saved new set {result.name!r} with {count} neuron{'s' if count != 1 else ''}."
+            )
         except (ValueError, AttributeError) as exc:
             self.status.setText(str(exc))
 

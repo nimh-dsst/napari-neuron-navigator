@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from napari_neuron_navigator.neuron_sets import AnnotationRule
 from tests.test_neuron_table_widget import (
@@ -78,6 +79,88 @@ def test_set_state_roundtrip_rules_survive_tag_changes_and_deletion(real_table_w
     assert widget.neuron_sets.sets() == ()
     widget.import_state({"entries": []})
     assert widget.neuron_sets.sets() == ()
+
+
+@pytest.mark.parametrize("direction,accepted", [(0, True), (1, True), (0, False)])
+def test_subtraction_control_chooses_direction_and_allows_cancel(
+    real_table_widget, monkeypatch, direction, accepted
+):
+    from qtpy.QtCore import QItemSelectionModel
+    from qtpy.QtWidgets import QInputDialog, QPushButton
+
+    _module, widget = real_table_widget
+    _cohort(widget)
+    left = widget.neuron_sets.save("TH", AnnotationRule(tag_filter=("TH",)))
+    right = widget.neuron_sets.save("CP", AnnotationRule(tag_filter=("CP",)))
+    widget._on_sets_changed()
+    panel = widget._sets_panel
+    # Selection order does not choose the subtraction direction.
+    selection = panel.summary_table.selectionModel()
+    for row in (1, 0):
+        selection.select(
+            panel.summary_table.model().index(row, 0),
+            QItemSelectionModel.Select | QItemSelectionModel.Rows,
+        )
+    calls, selected, changes = [], [], []
+    result = SimpleNamespace(name="Difference 1", members=("b/shared",))
+
+    def combine(items, *, operation):
+        calls.append((items, operation))
+        return result
+
+    widget._workflow = SimpleNamespace(
+        store=None, combine_saved_sets=combine, select_saved_set=selected.append
+    )
+    panel.changed.connect(lambda: changes.append(True))
+
+    def choose(_parent, title, label, choices, current, editable):
+        assert title == "Subtract Sets"
+        assert "absent from B" in label
+        assert choices == ["TH − CP", "CP − TH"]
+        assert current == 0 and not editable
+        return choices[direction], accepted
+
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    button = next(
+        b for b in panel.findChildren(QPushButton)
+        if b.text() == "Subtract Sets / Create Set"
+    )
+    button.click()
+    if accepted:
+        assert calls == [([left, right] if direction == 0 else [right, left], "difference")]
+        assert selected == [result]
+        assert changes == [True]
+        assert "with 1 neuron." in panel.status.text()
+    else:
+        assert calls == selected == changes == []
+
+
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_subtraction_requires_two_selected_sets(real_table_widget, monkeypatch, count):
+    from qtpy.QtCore import QItemSelectionModel
+    from qtpy.QtWidgets import QInputDialog
+
+    _module, widget = real_table_widget
+    _cohort(widget)
+    for name in ("TH", "CP", "other"):
+        widget.neuron_sets.save(name, AnnotationRule(tag_filter=(name,)))
+    widget._on_sets_changed()
+    panel = widget._sets_panel
+    selection = panel.summary_table.selectionModel()
+    selection.clearSelection()
+    for row in range(count):
+        selection.select(
+            panel.summary_table.model().index(row, 0),
+            QItemSelectionModel.Select | QItemSelectionModel.Rows,
+        )
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Invalid selection must not open a dialog or publish a set")
+
+    widget._workflow = SimpleNamespace(store=None, combine_saved_sets=unexpected)
+    monkeypatch.setattr(QInputDialog, "getItem", unexpected)
+    panel.combine_sets("difference")
+    assert "Select exactly two" in panel.status.text()
 
 
 def test_overlap_widget_displays_membership_and_spatial_results(real_table_widget):

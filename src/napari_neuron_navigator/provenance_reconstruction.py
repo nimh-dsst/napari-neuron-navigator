@@ -202,9 +202,11 @@ class ReconstructionMixin:
             if kind == "set.combine":
                 groups = [members(binding) for binding in params["inputs"]]
                 return sorted(
-                    set.union(*groups)
-                    if params["operation"] == "union"
-                    else set.intersection(*groups)
+                    {
+                        "union": set.union,
+                        "intersection": set.intersection,
+                        "difference": set.difference,
+                    }[params["operation"]](*groups)
                 )
             original, requested = members(params["parent"]), set(params["file_ids"])
             mode = params["operation"]

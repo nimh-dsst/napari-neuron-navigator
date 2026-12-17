@@ -261,6 +261,111 @@ def test_union_intersection_and_manual_addition(population_workflow, source):
         workflow.edit_set_members(left, ["shared"], operation="add")
 
 
+@pytest.mark.parametrize(
+    "left_ids,right_ids,expected,reverse_expected",
+    [
+        (("a/shared", "b/shared"), ("a/shared", "c/shared"), ("b/shared",), ("c/shared",)),
+        (("a/shared",), ("b/shared",), ("a/shared",), ("b/shared",)),
+        (("a/shared", "b/shared"), ("a/shared", "b/shared"), (), ()),
+        (("a/shared",), ("a/shared", "b/shared"), (), ("b/shared",)),
+        ((), ("a/shared",), (), ("a/shared",)),
+        ((), (), (), ()),
+    ],
+    ids=["overlapping", "disjoint", "identical", "subset", "empty-input", "both-empty"],
+)
+def test_set_difference_uses_file_ids_and_preserves_inputs(
+    population_workflow, source, left_ids, right_ids, expected, reverse_expected
+):
+    from napari_neuron_navigator.neuron_query import QueryContext, QueryEvaluator
+    from napari_neuron_navigator.neuron_state import NeuronEntry
+
+    workflow, state = population_workflow
+    parent, _, _ = publish(workflow, source)
+    left = workflow.edit_set_members(parent, left_ids, operation="retain")
+    right = workflow.edit_set_members(parent, right_ids, operation="retain")
+    before = copy.deepcopy(state)
+    for inputs, wanted in [([left, right], expected), ([right, left], reverse_expected)]:
+        result = workflow.combine_saved_sets(inputs, operation="difference")
+        assert result.members == wanted
+        assert result.set_id not in {parent.set_id, left.set_id, right.set_id}
+        operation = workflow.store.data["operations"][result.recipe["operation_id"]]
+        assert operation["parameters"]["inputs"] == [item.recipe for item in inputs]
+        assert set(operation["parents"]) >= {
+            item.recipe["operation_id"] for item in inputs
+        }
+        context = QueryContext(
+            {fid: NeuronEntry(fid) for fid in parent.members},
+            sets=workflow.saved_sets(),
+        )
+        assert tuple(sorted(QueryEvaluator(context).evaluate(result.query))) == wanted
+    assert workflow.saved_sets().get(left.set_id).members == tuple(sorted(left_ids))
+    assert workflow.saved_sets().get(right.set_id).members == tuple(sorted(right_ids))
+    assert state == before  # Publishing does not change the displayed set or annotations.
+
+
+def test_set_difference_survives_restart_and_rebuild_without_cached_states(
+    population_workflow, source
+):
+    from napari_neuron_navigator.neuron_provenance import state_members
+    from napari_neuron_navigator.provenance_replay import RecipeReplay
+    from napari_neuron_navigator.provenance_store import ProvenanceStore
+
+    workflow, state = population_workflow
+    parent, _, _ = publish(workflow, source)
+    workflow.select_saved_set(parent)
+    with workflow.change("annotations.edit", {}):
+        state["entries"][1]["tags"] = ["keep this tag"]
+        state["entries"][1]["notes"] = "keep this note"
+    left = workflow.edit_set_members(parent, ["a/shared", "b/shared"], operation="retain")
+    right = workflow.edit_set_members(parent, ["a/shared", "c/shared"], operation="retain")
+    result = workflow.combine_saved_sets([left, right], operation="difference")
+    empty = workflow.combine_saved_sets([left, left], operation="difference")
+    workflow.select_saved_set(result)
+    assert state["entries"][0]["file_id"] == "b/shared"
+    assert state["entries"][0]["tags"] == ["keep this tag"]
+    assert state["entries"][0]["notes"] == "keep this note"
+    folder = workflow.store.folder
+    workflow.store.close()
+    workflow.attach(ProvenanceStore.open(folder))
+    assert workflow.saved_sets().get(result.set_id) == result
+    for operation in workflow.store.data["operations"].values():
+        path = folder / "provenance" / "artifacts" / (operation["state_ref"] + ".json.gz")
+        path.unlink(missing_ok=True)
+    for item in (result, empty):
+        replay = RecipeReplay(workflow.store)
+        assert state_members(replay.recall(item.recipe, rebuild=True)) == item.members
+
+
+@pytest.mark.parametrize("case", ["zero", "one", "three", "missing", "legacy", "foreign"])
+def test_set_difference_rejects_invalid_inputs_without_publishing(
+    population_workflow, source, case
+):
+    from dataclasses import replace
+
+    from napari_neuron_navigator.neuron_sets import NeuronSet
+
+    workflow, state = population_workflow
+    parent, _, _ = publish(workflow, source)
+    items, message = {
+        "zero": ([], "exactly two"),
+        "one": ([parent], "exactly two"),
+        "three": ([parent] * 3, "exactly two"),
+        "missing": ([parent, None], "unavailable"),
+        "legacy": ([parent, NeuronSet("legacy", NeuronQuery())], "recorded membership"),
+        "foreign": (
+            [parent, replace(parent, recipe={**parent.recipe, "source_id": "other"})],
+            "same source revision",
+        ),
+    }[case]
+    before, catalog = copy.deepcopy(state), workflow.saved_sets().to_state()
+    operation_count = len(workflow.store.data["operations"])
+    with pytest.raises(ValueError, match=message):
+        workflow.combine_saved_sets(items, operation="difference")
+    assert state == before
+    assert workflow.saved_sets().to_state() == catalog
+    assert len(workflow.store.data["operations"]) == operation_count
+
+
 def test_publication_failure_preserves_selection_and_catalog(
     population_workflow, source, monkeypatch
 ):

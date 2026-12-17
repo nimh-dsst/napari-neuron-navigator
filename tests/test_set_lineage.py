@@ -207,6 +207,23 @@ def test_dependency_cycle_is_reported_instead_of_rendered():
         build_set_lineage(project)
 
 
+def test_difference_edges_identify_kept_and_subtracted_revisions():
+    project = branching_project()
+    project["operations"]["child-2"]["parameters"] = {
+        "operation": "difference",
+        "inputs": [
+            project["saved_sets"]["sets"][1]["recipe"],
+            project["saved_sets"]["sets"][2]["recipe"],
+        ],
+    }
+    graph = build_set_lineage(project)
+    inputs = [e for e in graph.edges if e.target == "operation:child-2"]
+    assert {(e.source, e.label, e.negated) for e in inputs} == {
+        (set_node_id("child-0", "child-0"), "keep (A)", False),
+        (set_node_id("child-1", "child-1"), "subtract (B)", True),
+    }
+
+
 def test_region_lineage_uses_selected_acronyms_without_expanding_descendants():
     from napari_neuron_navigator.neuron_query import RegionNodeCondition
 

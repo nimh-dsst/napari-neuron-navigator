@@ -60,7 +60,7 @@ Unless a use case says otherwise:
 | [UC-024](#uc-024-report-cohort-neurite-coverage-by-anatomical-region) | Report regional cohort coverage and tag neurons from selected report regions | Not run |
 | [UC-025](#uc-025-cluster-mos-neurons-by-regional-neurite-profiles) | Cluster regional neurite profiles and inspect MOs cohorts with post hoc annotation overlays | Not run |
 | [UC-026](#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns) | Search single/multiple Tags, delete Tags, and color annotated neurons while retaining the cohort | Not run |
-| [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, recall and rebuild them, and compare spatial regions | Not run |
+| [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, subtract sets to find unique members, recall and rebuild them, and compare spatial regions | Not run |
 | [UC-033](#uc-033-display-atlas-references-while-editing-masks) | Display an atlas background, selected region segmentation, and meshes in the Mask Editor | Not run |
 | [UC-034](#uc-034-view-voxel-overlap-and-convert-it-to-masks) | View total node counts and distinct neuron coverage in shared atlas voxels, then threshold either heatmap into a mask | Not run |
 
@@ -3549,7 +3549,8 @@ undoing, and recoloring use explicit action scopes and preserve neuron identity.
 **Capability**
 
 Automatically save populations from queries, committed filters, manual edits,
-union/intersection, and Search. Recall loads members with current annotations.
+union/intersection/subtraction, and Search. Subtraction keeps the members of one
+set that are absent from another. Recall loads members with current annotations.
 Regeneration verifies historical recipes before destructive source-wide
 annotation restoration. Set Lineage visualizes the durable population graph.
 
@@ -3582,21 +3583,36 @@ annotation restoration. Set Lineage visualizes the durable population graph.
    **Expected:** Union is A/B/C, intersection is A. Empty intersections save
    valid sets. Different source revisions are rejected. Recipes retain all
    exact input revisions; no original membership changes.
-5. **Action:** Recall TH, select A, and **Remove Selected from Table**. Recall
+5. **Action:** Multi-select TH and CP, click **Subtract Sets / Create Set**,
+   choose `TH set − CP set` in **Subtract Sets**, and click **OK**. Select the
+   original inputs again and repeat with `CP set − TH set`. Try **Cancel**, zero,
+   one, and three selected sets, disjoint sets, sets with identical membership,
+   an empty input, and inputs from different source revisions.
+   **Expected:** TH − CP saves a new one-member set containing B; CP − TH
+   contains C. The result loads in Data with current annotations. Subtraction
+   compares full `file_id` values, including when display IDs repeat. Original
+   memberships are unchanged. Disjoint inputs keep every member of the first
+   set; identical inputs save a valid empty set. Empty − TH is empty; TH − empty
+   retains TH. Cancel saves nothing; invalid selection counts and different
+   source revisions report an error without changing membership. **View
+   Provenance** preserves input order and both exact revisions; **Visualize Set
+   Lineage** labels the input arrows `keep (A)` and `subtract (B)`. Reopen the
+   project and regenerate the difference to recover the same members.
+6. **Action:** Recall TH, select A, and **Remove Selected from Table**. Recall
    TH again, select B, and **Remove Unselected from Table**.
    **Expected:** Each action saves a child containing B and records exact removed
    file IDs and the parent revision. Scene layers remain independent.
-6. **Action:** On TH choose **Add Neurons / Create Child Set**. Search for C by
+7. **Action:** On TH choose **Add Neurons / Create Child Set**. Search for C by
    file ID/subject and also paste its full file ID twice. Test an invalid ID.
    **Expected:** Both inputs work; duplicates collapse and A/B/C form a child.
    Invalid input changes no population or annotations.
-7. **Action:** **Create Set Heatmap** for TH/CP, blur and threshold into masks,
+8. **Action:** **Create Set Heatmap** for TH/CP, blur and threshold into masks,
    then **Tools → Neuron Set Overlap → Compare Sets**. Test **Membership only**.
    **Expected:** Full saved membership is used independently of Data selection.
    Counts are 2/2, intersection 1, union 3, Jaccard 1/3, Dice 1/2. Spatial
    measurements depend separately on thresholds/grid; mismatched masks are
    rejected. New blur/threshold variants preserve earlier masks and layers.
-8. **Action:** Make later tags/notes and a named clustering, including a neuron
+9. **Action:** Make later tags/notes and a named clustering, including a neuron
    outside TH. Reopen and **Regenerate Set — Restore Historical Annotations**.
    Cancel once, then confirm.
    **Expected:** Confirmation names the target and destructive source-wide
@@ -3604,25 +3620,25 @@ annotation restoration. Set Lineage visualizes the durable population graph.
    assignments, including outside TH. Later annotations/assignments leave
    working state. Existing set identities/catalog survive; failure or cancelled
    replay preserves the preceding working state.
-9. **Action:** In **Project History**, select a later annotation or clustering
-   step and **Regenerate to This Point — Replace Current Annotations**.
-   **Expected:** Any recorded step is available, including after set creation.
-   Verified regeneration recovers the later working state from durable history.
-10. **Action:** Recall the original cohort and create five different filter
+10. **Action:** In **Project History**, select a later annotation or clustering
+    step and **Regenerate to This Point — Replace Current Annotations**.
+    **Expected:** Any recorded step is available, including after set creation.
+    Verified regeneration recovers the later working state from durable history.
+11. **Action:** Recall the original cohort and create five different filter
     children. **Visualize Set Lineage** from its set controls; also open
     **View Provenance → Set Lineage**.
     **Expected:** Left-to-right source → recipe → parent set → five recipe/set
     branches render clearly. Counts/details match records; overlapping/empty
     subsets remain truthful. Scope/criterion arrows differ; combined sets show
     multiple parents and cluster criteria identify assignment revisions.
-11. **Action:** Test **Fit Graph**, search, **Focus on Selected Set**, **Show
+12. **Action:** Test **Fit Graph**, search, **Focus on Selected Set**, **Show
     Ancestors**, **Show Descendants**, **Expand Branch**, **Collapse Branch**, and
     **Project Overview**. Use **Show in Data**, rename a set, and refresh in both
     light/dark themes.
     **Expected:** Exact set references reach the controller, shared inputs stay
     identifiable, hidden counts update, and focus/expanded branches survive.
     Inspecting a recipe does not execute it.
-12. **Action:** **Export Interactive HTML** and open it with networking disabled.
+13. **Action:** **Export Interactive HTML** and open it with networking disabled.
     Reopen the project and inspect lineage again.
     **Expected:** Export retains displayed scope, labels/details and navigation
     offline; plugin host actions stay disabled in standalone HTML. Saved records
@@ -3632,9 +3648,13 @@ annotation restoration. Set Lineage visualizes the durable population graph.
 
 - Status: Not run
 - Last verified: Never for the revised human workflow
-- Updated: 2026-12-16
+- Updated: 2026-12-17
 - Notes: Canonical-source scripted desktop acceptance and native light/dark
   rendering evidence are recorded separately in COMPOUND_QUERY_VALIDATION.md.
+  Automated subtraction checks cover direction, empty results, repeated display
+  IDs, cancellation, invalid inputs, lineage roles, and regeneration after
+  reopening without cached Data states. The subtraction workflow has not been
+  manually exercised in napari.
   Repeat with a new destination:
   `pixi run python scripts/verify_set_recipe_workflow.py --source isocortex_total_right_brainglobe_flatmap.parquet --output /private/tmp/compound-set-check`.
 

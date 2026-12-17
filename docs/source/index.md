@@ -237,15 +237,24 @@ filter rows. **Color by Tag Combination** uses complete tag sets and gray for
 untagged neurons; **Set Color...** applies one chosen color to the scope.
 See [UC-026](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns).
 
-Expand **Data → Sets**, enter a name, and use **Create Set from Query** to save
-an immutable recipe revision, including named clustering, search, and other set
-conditions. **Load Query** restores its conditions for editing; **Update Set from
-Query** creates another revision while retaining the set's identity. **Show
-Members** queries/selects the chosen revision's members, and **Create Set
-Heatmap** uses that revision's whole membership. Existing version 1/2 live set
-definitions retain their legacy behavior until a reproducible revision is saved.
+Expand **Data → Sets**, enter a name, and use **Create New Set** to commit the
+current metadata filter as a new child of the recalled set. Query and Search
+runs also save sets automatically. **Load Query** restores conditions for
+editing; running the query saves a new set. **Recall Set** and **Show Members**
+load saved membership with current annotations, and **Create Set Heatmap** uses
+the chosen set's whole membership. Existing version 1/2 live set definitions
+retain their legacy behavior until a reproducible set is saved.
 Generated heatmaps retain their creation-time source IDs and require rebuilding
 when a different membership is used.
+
+To find members unique to one of two saved sets, select both in **Sets** and
+click **Subtract Sets / Create Set**. Choose the direction in **Subtract Sets**:
+**A − B** keeps members of A that are absent from B; **B − A** reverses the
+comparison. Click **OK** to save and load the result as a new set. **Cancel**
+saves nothing. Empty results are valid, and both inputs must belong to the same
+source revision. The recipe records both inputs in order, and Set Lineage marks
+them **keep (A)** and **subtract (B)**. **Union Sets / Create Set** and
+**Intersect Sets / Create Set** remain available for combining selected sets.
 
 Project-owned query/annotation state is serialized separately from the source
 database. A project folder is required before loading data; recipes and completed
@@ -273,7 +282,7 @@ The volume must already match the loaded atlas's native grid; positive values
 are inside the mask. Registration persists in projects. Standalone TIFs do not
 restore source-neuron or set membership. See
 [UC-028](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-028-register-a-loaded-tif-as-an-atlas-query-mask).
-See [UC-027](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-027-define-live-neuron-sets-and-compare-their-spatial-regions).
+See [UC-027](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions).
 
 Compound queries read a compact `source.region_profile.parquet` sidecar. Use
 **Build Regional Profile** in the editor when a compatible sidecar is missing;

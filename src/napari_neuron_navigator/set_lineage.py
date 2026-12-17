@@ -234,13 +234,17 @@ def build_set_lineage(project, *, region_structures=None):
                 }
             ]
         if parents:
-            for parent in parents:
+            subtracting = params.get("operation") == "difference"
+            for index, parent in enumerate(parents):
                 edges.add(
                     LineageEdge(
                         set_reference(parent, parent.get("set_id")),
                         key,
                         "scope",
-                        params.get("operation", "scope"),
+                        ("subtract (B)" if index else "keep (A)")
+                        if subtracting
+                        else params.get("operation", "scope"),
+                        negated=subtracting and index > 0,
                     )
                 )
         else:
