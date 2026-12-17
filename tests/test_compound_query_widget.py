@@ -187,6 +187,177 @@ def test_spatial_leaf_controls_group_negation_and_draft_roundtrip(owner, tmp_pat
     assert "mask_ids" in panel.editor.query().to_state()["root"]["children"][0]
 
 
+@pytest.mark.parametrize("kind", ["atlas", "profile"])
+def test_region_picker_tabs_preserve_origin_and_cancelled_edits(
+    owner, tmp_path, profile_atlas, monkeypatch, kind
+):
+    from types import SimpleNamespace
+
+    from napari_neuron_navigator.analysis.region_query import deserialize_query
+    from napari_neuron_navigator.isocortex_layers import (
+        CustomRegionHierarchy,
+        CustomRegionHierarchyNode,
+    )
+    from napari_neuron_navigator.neuron_query import RegionalProfileCondition
+    from napari_neuron_navigator.widgets.compound_region_query import RegionPickerDialog
+
+    start(owner, tmp_path)
+    owner._atlas = SimpleNamespace(
+        atlas_name=profile_atlas.atlas_name,
+        version=profile_atlas.atlas_version,
+        resolution=profile_atlas.resolution_um,
+        annotation=profile_atlas.annotation,
+        structures=profile_atlas.structures,
+    )
+    reference = owner._whole_parquet_custom_region_selector
+    reference.set_hierarchy(
+        CustomRegionHierarchy(
+            root=CustomRegionHierarchyNode(
+                "Custom group",
+                children=(CustomRegionHierarchyNode("Fixture", "FIX", 11),),
+            ),
+            atlas_name=profile_atlas.atlas_name,
+        )
+    )
+    reference.set_selected_region_ids([11])
+    initial = (
+        RegionNodeCondition((11,), origin="custom", include_descendants=False)
+        if kind == "atlas"
+        else RegionalProfileCondition(
+            '{"format_version":1,"query":{"type":"unfinished"}}'
+        )
+    )
+    panel = owner._query_panel
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (initial,))))
+    leaf = panel.editor.group.children_editors[0]
+    assert [leaf.kind.itemText(i) for i in range(leaf.kind.count())] == [
+        "Neuron Annotations",
+        "Atlas region",
+        "Advanced region query",
+        "Mask membership",
+    ]
+    assert leaf.kind.currentData() == kind
+    if kind == "atlas":
+        assert panel.editor.query().root.children[0] == initial
+
+    def choose_custom(dialog):
+        assert [dialog._tabs.tabText(i) for i in range(dialog._tabs.count())] == [
+            "Atlas Regions",
+            "Custom Regions",
+        ]
+        if kind == "atlas":
+            assert dialog.selection_origin == "custom"
+            assert dialog._custom_selector.get_selected_region_ids() == [11]
+        dialog._tabs.setCurrentWidget(dialog._custom_selector)
+        dialog._custom_selector.set_selected_region_ids([11])
+        return dialog.Accepted
+
+    monkeypatch.setattr(RegionPickerDialog, "exec", choose_custom)
+    leaf._pick_regions()
+    custom = panel.editor.query()
+    value = custom.root.children[0]
+    if kind == "atlas":
+        assert value.origin == "custom"
+        assert value.region_ids == value.selected_region_ids == (11,)
+        assert value.region_acronyms == value.selected_region_acronyms == ("FIX",)
+        assert not value.include_descendants
+    else:
+        assert value.region_origin == "custom"
+        selection = deserialize_query(value.predicate).region_selection
+        assert selection.region_ids == (11,)
+        assert not selection.include_descendants
+    assert leaf.region_label.text() == "FIX"
+    state = panel.export_state()
+    panel.editor.set_query(NeuronQuery())
+    panel.restore_state(state)
+    assert panel.editor.query() == custom
+    leaf = panel.editor.group.children_editors[0]
+
+    def edit_atlas(dialog, *, accept=False):
+        assert dialog.selection_origin == "custom"
+        assert dialog._custom_selector.get_selected_region_ids() == [11]
+        dialog._tabs.setCurrentWidget(dialog._selector)
+        dialog._selector.set_selected_ids([1])
+        dialog._selector.set_include_children_enabled(True)
+        return dialog.Accepted if accept else dialog.Rejected
+
+    monkeypatch.setattr(RegionPickerDialog, "exec", edit_atlas)
+    leaf._pick_regions()
+    assert panel.editor.query() == custom
+    monkeypatch.setattr(
+        RegionPickerDialog, "exec", lambda dialog: edit_atlas(dialog, accept=True)
+    )
+    leaf._pick_regions()
+    value = panel.editor.query().root.children[0]
+    if kind == "atlas":
+        assert value.origin == "atlas"
+        assert value.selected_region_ids == (1,)
+        assert value.region_ids == (1, 11, 22, 33)
+        assert value.selected_region_acronyms == ("root",)
+        assert value.include_descendants
+    else:
+        assert value.region_origin == "atlas"
+        selection = deserialize_query(value.predicate).region_selection
+        assert selection.region_ids == (1,)
+        assert selection.include_descendants
+    assert leaf.region_label.text() == "root + descendants"
+    assert reference.get_selected_region_ids() == [11]
+
+
+def test_region_picker_shows_unavailable_custom_hierarchy(qt_app, profile_atlas):
+    from types import SimpleNamespace
+
+    from napari_neuron_navigator.widgets.compound_region_query import RegionPickerDialog
+
+    dialog = RegionPickerDialog()
+    dialog.set_atlas(SimpleNamespace(structures=profile_atlas.structures))
+    dialog.set_custom_hierarchy(None, unavailable_message="No custom hierarchy here.")
+    dialog._tabs.setCurrentWidget(dialog._custom_selector)
+    assert dialog._custom_selector.unavailable_message() == "No custom hierarchy here."
+    assert not dialog._custom_selector._tree.isEnabled()
+    assert dialog.selection(profile_atlas.structures) is None
+    dialog._tabs.setCurrentWidget(dialog._selector)
+    dialog._selector.set_selected_ids([11])
+    assert dialog.selection(profile_atlas.structures).region_ids == (11,)
+    dialog.close()
+
+
+def test_atlas_region_rule_copies_either_reference_source(
+    owner, tmp_path, profile_atlas, monkeypatch
+):
+    from types import SimpleNamespace
+
+    start(owner, tmp_path)
+    owner._atlas = SimpleNamespace(
+        atlas_name=profile_atlas.atlas_name,
+        version=profile_atlas.atlas_version,
+        resolution=profile_atlas.resolution_um,
+        annotation=profile_atlas.annotation,
+        structures=profile_atlas.structures,
+    )
+    panel = owner._query_panel
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (RegionNodeCondition(),))))
+    leaf = panel.editor.group.children_editors[0]
+    owner._region_query_source_combo.setCurrentIndex(1)
+    selector = owner._whole_parquet_custom_region_selector
+    monkeypatch.setattr(selector, "get_selected_region_ids", lambda: [11])
+    leaf._use_reference()
+    assert leaf.condition.origin == "custom"
+    assert leaf.condition.region_ids == (11,)
+    assert not leaf.condition.include_descendants
+    assert leaf.condition.region_acronyms == ("FIX",)
+    owner._region_query_source_combo.setCurrentIndex(0)
+    reference = owner._whole_parquet_region_selector
+    reference.set_atlas(owner._atlas)
+    reference.set_selected_ids([1])
+    reference.set_include_children_enabled(True)
+    leaf._use_reference()
+    assert leaf.condition.origin == "atlas"
+    assert leaf.condition.region_ids == (1, 11, 22, 33)
+    assert leaf.condition.selected_region_acronyms == ("root",)
+    assert leaf.condition.include_descendants
+
+
 @pytest.mark.parametrize("initial_kind", ["metadata", "atlas", "custom", "mask"])
 def test_switching_to_profile_emits_only_a_complete_editor(
     owner, qt_app, tmp_path, monkeypatch, initial_kind
@@ -232,7 +403,9 @@ def test_switching_to_profile_emits_only_a_complete_editor(
         draft = json.loads(panel.editor.query().root.children[0].predicate)["query"]
         assert draft["compartment"] == "soma"
         assert draft["measurement"] == "in_region"
-        leaf.kind.setCurrentIndex(leaf.kind.findData(initial_kind))
+        leaf.kind.setCurrentIndex(
+            leaf.kind.findData("atlas" if initial_kind == "custom" else initial_kind)
+        )
         qt_app.processEvents()
         assert not errors, [str(error) for error in errors]
     assert owner._workflow.saved_sets().to_state() == before

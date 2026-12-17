@@ -10,7 +10,6 @@ from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
@@ -45,15 +44,14 @@ class UnifiedConditionWidget(QWidget):
         row = QHBoxLayout()
         self.kind = QComboBox()
         for label, value in [
-            ("Metadata", "metadata"),
-            ("Atlas node membership", "atlas"),
-            ("Custom region node membership", "custom"),
-            ("Regional profile", "profile"),
+            ("Neuron Annotations", "metadata"),
+            ("Atlas region", "atlas"),
+            ("Advanced region query", "profile"),
             ("Mask membership", "mask"),
         ]:
             self.kind.addItem(label, value)
         value = (
-            condition.origin
+            "atlas"
             if isinstance(condition, RegionNodeCondition)
             else "profile"
             if isinstance(condition, RegionalProfileCondition)
@@ -158,7 +156,7 @@ class UnifiedConditionWidget(QWidget):
                 button.clicked.connect(action)
                 row.addWidget(button)
             layout.addLayout(row)
-            if value in {"atlas", "custom"}:
+            if value == "atlas":
                 self._refresh_region_label()
             else:
                 self._build_profile(layout)
@@ -282,38 +280,7 @@ class UnifiedConditionWidget(QWidget):
         self.laterality.setEnabled(self.subject.currentData() == "neurite")
 
     def _pick_regions(self):
-        if self.kind.currentData() == "custom":
-            from .custom_region_selector import CustomRegionSelectorWidget
-
-            hierarchy = self.owner._whole_parquet_custom_region_selector._hierarchy
-            if hierarchy is None:
-                return
-            dialog = QDialog(self)
-            layout = QVBoxLayout(dialog)
-            picker = CustomRegionSelectorWidget()
-            picker.set_hierarchy(hierarchy)
-            picker.set_selected_region_ids(self._condition.region_ids)
-            layout.addWidget(picker)
-            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            buttons.accepted.connect(dialog.accept)
-            buttons.rejected.connect(dialog.reject)
-            layout.addWidget(buttons)
-            if dialog.exec() == QDialog.Accepted:
-                ids = tuple(picker.get_selected_region_ids())
-                self._condition = replace(
-                    self._condition,
-                    region_ids=ids,
-                    selected_region_ids=ids,
-                    include_descendants=False,
-                    selected_region_acronyms=self._direct_region_acronyms(ids),
-                )
-                self._condition = replace(
-                    self._condition,
-                    atlas_identity=self.owner._query_panel.atlas_identity(),
-                )
-                self._refresh_region_label()
-                self.changed.emit()
-            return
+        from ..analysis.region_query import RegionSelection
         from .compound_region_query import RegionPickerDialog
 
         atlas = self.owner._atlas
@@ -321,54 +288,70 @@ class UnifiedConditionWidget(QWidget):
             return
         dialog = RegionPickerDialog(self)
         dialog.set_atlas(atlas)
+        custom_selector = self.owner._whole_parquet_custom_region_selector
+        dialog.set_custom_hierarchy(
+            custom_selector._hierarchy,
+            unavailable_message=(
+                custom_selector.unavailable_message()
+                or "Custom regions are unavailable for the loaded atlas."
+            ),
+        )
         if self.kind.currentData() == "profile":
-            dialog.set_selection(self._selection)
+            dialog.set_selection(self._selection, origin=self._selection_origin)
         else:
-            dialog._selector.set_selected_ids(
-                self._condition.selected_region_ids or self._condition.region_ids
+            ids = self._condition.selected_region_ids or self._condition.region_ids
+            selection = (
+                RegionSelection.from_ids(
+                    ids,
+                    structures=atlas.structures,
+                    include_descendants=self._condition.include_descendants,
+                )
+                if ids
+                else None
             )
+            dialog.set_selection(selection, origin=self._condition.origin)
             dialog._selector.set_include_children_enabled(
                 self._condition.include_descendants
             )
         if dialog.exec() == QDialog.Accepted:
             self._selection = dialog.selection(atlas.structures)
-            self._selection_origin = "atlas"
+            self._selection_origin = dialog.selection_origin
             self._selection_atlas_identity = self.owner._query_panel.atlas_identity()
             if self.kind.currentData() == "atlas":
+                custom = self._selection_origin == "custom"
+                ids = () if self._selection is None else self._selection.region_ids
                 self._condition = replace(
                     self._condition,
+                    origin=self._selection_origin,
                     region_ids=tuple(
-                        dialog._selector.get_selected_ids(
+                        ids
+                        if custom
+                        else dialog._selector.get_selected_ids(
                             dialog._selector.include_children_enabled()
                         )
                     ),
-                    selected_region_ids=tuple(dialog._selector.get_selected_ids(False)),
-                    include_descendants=dialog._selector.include_children_enabled(),
-                    region_acronyms=tuple(dialog._selector.get_query_acronyms()),
-                    selected_region_acronyms=tuple(
-                        dialog._selector.get_selected_acronyms(False)
+                    selected_region_ids=ids,
+                    include_descendants=(
+                        False if custom else dialog._selector.include_children_enabled()
                     ),
-                )
-                self._condition = replace(
-                    self._condition, atlas_identity=self._selection_atlas_identity
+                    region_acronyms=(
+                        self._direct_region_acronyms(ids)
+                        if custom
+                        else tuple(dialog._selector.get_query_acronyms())
+                    ),
+                    selected_region_acronyms=self._direct_region_acronyms(ids),
+                    atlas_identity=self._selection_atlas_identity,
                 )
             self._refresh_region_label()
             self.changed.emit()
 
     def _use_reference(self):
         reference_custom = self.owner._region_query_source_combo.currentIndex() == 1
-        if self.kind.currentData() != "profile" and reference_custom != (
-            self.kind.currentData() == "custom"
-        ):
-            self.region_label.setText(
-                "Choose the matching Atlas or Custom selection in Reference first."
-            )
-            return
         if self.owner._atlas is None:
             self.region_label.setText("Load an atlas before copying its selection.")
             return
         self._selection_atlas_identity = self.owner._query_panel.atlas_identity()
-        if reference_custom and self.kind.currentData() == "profile":
+        if reference_custom:
             from ..analysis.region_query import RegionSelection
 
             ids = tuple(
@@ -380,18 +363,17 @@ class UnifiedConditionWidget(QWidget):
                 else None
             )
             self._selection_origin = "custom"
-        elif self.kind.currentData() == "custom":
-            ids = tuple(
-                self.owner._whole_parquet_custom_region_selector.get_selected_region_ids()
-            )
-            self._condition = replace(
-                self._condition,
-                region_ids=ids,
-                selected_region_ids=ids,
-                include_descendants=False,
-                atlas_identity=self._selection_atlas_identity,
-                selected_region_acronyms=self._direct_region_acronyms(ids),
-            )
+            if self.kind.currentData() == "atlas":
+                self._condition = replace(
+                    self._condition,
+                    origin="custom",
+                    region_ids=ids,
+                    selected_region_ids=ids,
+                    include_descendants=False,
+                    atlas_identity=self._selection_atlas_identity,
+                    region_acronyms=self._direct_region_acronyms(ids),
+                    selected_region_acronyms=self._direct_region_acronyms(ids),
+                )
         else:
             self._selection_origin = "atlas"
             selector = self.owner._whole_parquet_region_selector
@@ -410,6 +392,7 @@ class UnifiedConditionWidget(QWidget):
             if self.kind.currentData() == "atlas":
                 self._condition = replace(
                     self._condition,
+                    origin="atlas",
                     selected_region_ids=ids,
                     region_ids=tuple(
                         selector.get_selected_ids(selector.include_children_enabled())
@@ -488,7 +471,7 @@ class UnifiedConditionWidget(QWidget):
                 self.types.selected_node_types(),
                 self.exclude.isChecked(),
             )
-        if value in {"atlas", "custom"}:
+        if value == "atlas":
             return replace(self._condition, node_types=self.types.selected_node_types())
         if self._selection is None:
             return RegionalProfileCondition(

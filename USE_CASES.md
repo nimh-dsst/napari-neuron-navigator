@@ -920,16 +920,19 @@ their exact numeric IDs independently in Query. Each completed query saves a set
 2. **Action:** Select two leaves and enable Reference segmentation or meshes.
    **Expected:** Segmentation uses those terminal IDs; meshes show directly
    selected top-level parents. Query editing does not change the selection.
-3. **Action:** In **Query**, **Add rule → Custom region node membership**, click
+3. **Action:** In **Query**, **Add rule → Atlas region**, click
    **Use Reference Selection**, and choose **Soma** node types and **Parquet
    superset** scope. Fill **New set name (required)** and click **Run Query /
    Create Set — Keep Current Annotations**. Use a fresh name for later runs.
    **Expected:** Exact custom IDs are captured without descendant expansion.
    A new saved set contains the independently expected distinct file IDs.
-4. **Action:** Edit using **Choose Regions…**, then run with **Selected set**
-   scope. Try zero matches and **Cancel Query**.
-   **Expected:** Each success, including zero matches, saves a child. Its parent
-   remains available. Cancellation changes no sets or annotations.
+4. **Action:** Edit using **Choose Regions… → Custom Regions**, then run with
+   **Selected set** scope. Reopen the picker, change selections, and click
+   **Cancel**. Try zero matches and **Cancel Query**.
+   **Expected:** The picker opens on **Custom Regions** with the rule's exact
+   terminal IDs selected. Cancelling the picker preserves the rule. Each query
+   success, including zero matches, saves a child. Its parent remains available.
+   Query cancellation changes no sets or annotations.
 5. **Action:** Use **Show Regions in Reference**, save/reopen, then switch
    between two installed atlases and return to the original atlas.
    **Expected:** Only explicit copying changes Reference. Per-atlas selections
@@ -942,7 +945,7 @@ their exact numeric IDs independently in Query. Each completed query saves a set
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-16
+- Updated: 2026-12-17
 - Notes: Automated membership/Qt checks do not establish overlay alignment.
 
 ### UC-007: Refine and Save Multiple Cluster Assignments
@@ -2928,8 +2931,9 @@ keeps current neuron annotations; historical regeneration is a separate action.
 1. **Action:** Open Query before loading a source, then load the prerequisites.
    **Expected:** Feedback names missing inputs. A cleared root explicitly means
    all neurons in scope; an unfinished new rule blocks execution.
-2. **Action:** **Add rule → Atlas node membership → Choose Regions…**; choose
-   MOs5, **Include child regions**, **Soma**, and **Parquet superset**. Enter
+2. **Action:** **Add rule → Atlas region → Choose Regions… → Atlas Regions**;
+   choose MOs5 and **Include child regions**, then confirm. Choose **Soma** and
+   **Parquet superset**. Enter
    `MOs5 first run` in **New set name (required)** and click **Run Query / Create
    Set — Keep Current Annotations**. Repeat with `MOs5 second run`; use a fresh
    name before every later query in this workflow, including mask conditions.
@@ -2946,17 +2950,21 @@ keeps current neuron annotations; historical regeneration is a separate action.
    **Expected:** Visible progress remains responsive; cancellation preserves an
    earlier valid sidecar. Completion reports counts/time. Missing or incompatible
    profiles block profile conditions before publication.
-4. **Action:** Add a **Regional profile** rule: **Projection (all non-soma
+4. **Action:** Add an **Advanced region query** rule: **Projection (all non-soma
    neurites)**, **Termini**, **> 0**, **Either**, TH with descendants through
    **Choose Regions…**. Keep **All rules (AND)**.
    **Expected:** Applicable controls and a readable expression describe both
    criteria, with `TH + descendants` for the TH selection. Different nodes of
    one neuron can satisfy different clauses.
-   Switching to **Regional profile** from another condition kind opens a
+   Switching to **Advanced region query** from another condition kind opens a
    complete editor without an exception. An unfinished region selection keeps
    Run Query disabled and leaves saved sets and Data membership unchanged.
+   Both region query types offer **Atlas Regions** and **Custom Regions** tabs
+   in **Choose Regions…**. Confirming uses the active tab's selection. Custom
+   selections use exact terminal IDs without descendant expansion; reopening
+   restores their tab and IDs. Cancelling preserves the rule and Reference.
 5. **Action:** Add a group using **Any rule (OR)** with **Mask membership** and
-   a Metadata Tags condition for `query-check`. Exercise **Duplicate**,
+   a **Neuron Annotations** Tags condition for `query-check`. Exercise **Duplicate**,
    **Duplicate group**, **NOT group**, and **Remove**.
    **Expected:** Each condition retains independent selections. OR branches
    evaluate over the full scope, and NOT complements that scope. Invalid
@@ -2987,7 +2995,7 @@ keeps current neuron annotations; historical regeneration is a separate action.
 
 - Status: Not run
 - Last verified: Never for the revised human workflow
-- Updated: 2026-12-16
+- Updated: 2026-12-17
 - Notes: Scripted desktop and automated evidence is recorded separately in
   COMPOUND_QUERY_VALIDATION.md. It does not mark this full human procedure passed.
 
@@ -3328,7 +3336,7 @@ first pass.
 - Load `isocortex_total_right_brainglobe_flatmap.parquet`, its matching
   `.region_profile.parquet` sidecar, and `allen_mouse_25um` version `1.2`.
   Build a compatible profile using UC-021 if necessary.
-- In **Query**, use **Atlas node membership**, **Parquet superset**, **Soma** node types,
+- In **Query**, use **Atlas region**, **Parquet superset**, **Soma** node types,
   and MOs (**Secondary motor area**, atlas ID `993`) with **Include child
   regions** to populate Data with an MOs soma cohort. Record the exact `file_id`
   membership. A backend-only audit of the named sidecar found 1,898 such neurons;
