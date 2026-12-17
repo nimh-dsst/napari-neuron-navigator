@@ -1009,10 +1009,14 @@ def test_flatmap_results_enable_data_colors_while_heatmaps_stay_disabled() -> No
         def setToolTip(self, tooltip) -> None:
             self.tooltip = str(tooltip)
 
+        def text(self):
+            return "Named search fixture"
+
     controls = {
         name: Control()
         for name in (
             "_run_btn",
+            "name_edit",
             "_dendrite_scan_btn",
             "_add_all_btn",
             "_add_selected_btn",

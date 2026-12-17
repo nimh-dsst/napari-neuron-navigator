@@ -189,7 +189,10 @@ def population_workflow(source, tmp_path):
 
 
 def publish(workflow, source, query=None):
-    request = workflow.capture_query_request(query or NeuronQuery())
+    request = workflow.capture_query_request(
+        query or NeuronQuery(),
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
     operation = workflow.begin_query_set(request)
     with NeuronDatabase(source) as db:
         result = execute_compound_query(db, request)
@@ -209,6 +212,55 @@ def test_atomic_publication_idempotency_and_repeated_runs(population_workflow, s
     assert {r["file_id"] for r in state["entries"]} == set(item.members)
 
 
+@pytest.mark.parametrize("name", ["", "   ", "\t\n", None])
+def test_all_population_entry_points_require_names_before_work(
+    population_workflow, source, name
+):
+    workflow, state = population_workflow
+    parent, _, _ = publish(workflow, source)
+    before = copy.deepcopy(state)
+    operations = len(workflow.store.data["operations"])
+    catalog = workflow.saved_sets().to_state()
+    for action in (
+        lambda: workflow.capture_query_request(NeuronQuery(), name=name),
+        lambda: workflow.edit_set_members(parent, ["a/shared"], name=name),
+        lambda: workflow.combine_saved_sets([parent, parent], name=name),
+        lambda: workflow.capture_worker(type("SearchWorker", (), {})(), name=name),
+    ):
+        with pytest.raises(ValueError, match="Enter a set name"):
+            action()
+        assert len(workflow.store.data["operations"]) == operations
+        assert workflow.saved_sets().to_state() == catalog
+        assert state == before
+
+
+def test_set_names_are_trimmed_reserved_and_never_silently_replaced(
+    population_workflow, source
+):
+    workflow, _ = population_workflow
+    request = workflow.capture_query_request(
+        NeuronQuery(), name="  Chosen population  "
+    )
+    assert request.output_name == "Chosen population"
+    operation = workflow.begin_query_set(request)
+    with pytest.raises(ValueError, match="already being generated"):
+        workflow.capture_query_request(NeuronQuery(), name="chosen POPULATION")
+    workflow.store.fail(operation, "Cancelled", status="cancelled")
+    request = workflow.capture_query_request(NeuronQuery(), name="Chosen population")
+    operation = workflow.begin_query_set(request)
+    with NeuronDatabase(source) as db:
+        result = execute_compound_query(db, request)
+    item = workflow.publish_query_set(request, result, operation_id=operation)
+    assert item.name == "Chosen population"
+    assert workflow.publish_query_set(request, result).set_id == item.set_id
+    with pytest.raises(ValueError, match="already exists"):
+        workflow.capture_query_request(NeuronQuery(), name="CHOSEN POPULATION")
+    child = workflow.edit_set_members(
+        parent=item, file_ids=(), name="  Explicit child  "
+    )
+    assert child.name == "Explicit child"
+
+
 def test_recall_preserves_annotations_and_manual_children_replay(
     population_workflow, source
 ):
@@ -221,7 +273,12 @@ def test_recall_preserves_annotations_and_manual_children_replay(
     with workflow.change("annotations.edit", {}):
         state["entries"][0]["tags"] = ["current"]
         state["entries"][0]["notes"] = "Keep this note"
-    child = workflow.edit_set_members(parent, ["a/shared"], operation="remove")
+    child = workflow.edit_set_members(
+        parent,
+        ["a/shared"],
+        operation="remove",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
     assert child.members == ("b/shared", "c/shared")
     assert parent.members == ("a/shared", "b/shared", "c/shared")
     workflow.select_saved_set(child)
@@ -245,20 +302,46 @@ def test_recall_preserves_annotations_and_manual_children_replay(
 def test_union_intersection_and_manual_addition(population_workflow, source):
     workflow, _ = population_workflow
     parent, _, _ = publish(workflow, source)
-    left = workflow.edit_set_members(parent, ["a/shared"], operation="retain")
-    right = workflow.edit_set_members(parent, ["b/shared"], operation="retain")
-    assert workflow.combine_saved_sets([left, right]).members == (
+    left = workflow.edit_set_members(
+        parent,
+        ["a/shared"],
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
+    right = workflow.edit_set_members(
+        parent,
+        ["b/shared"],
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
+    assert workflow.combine_saved_sets(
+        [left, right], name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}"
+    ).members == (
         "a/shared",
         "b/shared",
     )
     assert (
-        workflow.combine_saved_sets([left, right], operation="intersection").members
+        workflow.combine_saved_sets(
+            [left, right],
+            operation="intersection",
+            name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+        ).members
         == ()
     )
-    added = workflow.edit_set_members(left, ["b/shared", "b/shared"], operation="add")
+    added = workflow.edit_set_members(
+        left,
+        ["b/shared", "b/shared"],
+        operation="add",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
     assert added.members == ("a/shared", "b/shared")
     with pytest.raises(ValueError, match="Unknown file_id"):
-        workflow.edit_set_members(left, ["shared"], operation="add")
+        workflow.edit_set_members(
+            left,
+            ["shared"],
+            operation="add",
+            name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+        )
 
 
 @pytest.mark.parametrize(
@@ -281,11 +364,25 @@ def test_set_difference_uses_file_ids_and_preserves_inputs(
 
     workflow, state = population_workflow
     parent, _, _ = publish(workflow, source)
-    left = workflow.edit_set_members(parent, left_ids, operation="retain")
-    right = workflow.edit_set_members(parent, right_ids, operation="retain")
+    left = workflow.edit_set_members(
+        parent,
+        left_ids,
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
+    right = workflow.edit_set_members(
+        parent,
+        right_ids,
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
     before = copy.deepcopy(state)
     for inputs, wanted in [([left, right], expected), ([right, left], reverse_expected)]:
-        result = workflow.combine_saved_sets(inputs, operation="difference")
+        result = workflow.combine_saved_sets(
+            inputs,
+            operation="difference",
+            name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+        )
         assert result.members == wanted
         assert result.set_id not in {parent.set_id, left.set_id, right.set_id}
         operation = workflow.store.data["operations"][result.recipe["operation_id"]]
@@ -316,10 +413,28 @@ def test_set_difference_survives_restart_and_rebuild_without_cached_states(
     with workflow.change("annotations.edit", {}):
         state["entries"][1]["tags"] = ["keep this tag"]
         state["entries"][1]["notes"] = "keep this note"
-    left = workflow.edit_set_members(parent, ["a/shared", "b/shared"], operation="retain")
-    right = workflow.edit_set_members(parent, ["a/shared", "c/shared"], operation="retain")
-    result = workflow.combine_saved_sets([left, right], operation="difference")
-    empty = workflow.combine_saved_sets([left, left], operation="difference")
+    left = workflow.edit_set_members(
+        parent,
+        ["a/shared", "b/shared"],
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
+    right = workflow.edit_set_members(
+        parent,
+        ["a/shared", "c/shared"],
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
+    result = workflow.combine_saved_sets(
+        [left, right],
+        operation="difference",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
+    empty = workflow.combine_saved_sets(
+        [left, left],
+        operation="difference",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
     workflow.select_saved_set(result)
     assert state["entries"][0]["file_id"] == "b/shared"
     assert state["entries"][0]["tags"] == ["keep this tag"]
@@ -360,7 +475,11 @@ def test_set_difference_rejects_invalid_inputs_without_publishing(
     before, catalog = copy.deepcopy(state), workflow.saved_sets().to_state()
     operation_count = len(workflow.store.data["operations"])
     with pytest.raises(ValueError, match=message):
-        workflow.combine_saved_sets(items, operation="difference")
+        workflow.combine_saved_sets(
+            items,
+            operation="difference",
+            name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+        )
     assert state == before
     assert workflow.saved_sets().to_state() == catalog
     assert len(workflow.store.data["operations"]) == operation_count
@@ -376,7 +495,12 @@ def test_deleted_set_history_survives_restart_but_is_hidden_from_current_lineage
 
     workflow, state = population_workflow
     parent, _, _ = publish(workflow, source)
-    child = workflow.edit_set_members(parent, ["a/shared"], operation="retain")
+    child = workflow.edit_set_members(
+        parent,
+        ["a/shared"],
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
     workflow.select_saved_set(parent)
     with workflow.change("set.delete", {"set_id": child.set_id}):
         state["neuron_sets"]["sets"] = [
@@ -408,7 +532,12 @@ def test_publication_failure_preserves_selection_and_catalog(
 
     monkeypatch.setattr(workflow.store, "_write_manifest", fail)
     with pytest.raises(ValueError, match="disk full"):
-        workflow.edit_set_members(parent, ["a/shared"], operation="remove")
+        workflow.edit_set_members(
+            parent,
+            ["a/shared"],
+            operation="remove",
+            name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+        )
     assert state == before
     assert workflow.saved_sets().to_state() == catalog
 
@@ -423,7 +552,9 @@ def test_search_populates_references_hits_and_retains_every_runs_tags(
     workflow, state = population_workflow
     for rank in [2, 7]:
         operation = workflow.store.begin(
-            "search.run", {"population": {}}, parents=[workflow.store.head]
+            "search.run",
+            {"population": {"set_id": f"search-{rank}", "name": f"Search rank {rank}"}},
+            parents=[workflow.store.head],
         )
         result = SimpleNamespace(
             reference_file_ids=("a/shared",),
@@ -457,7 +588,12 @@ def test_historical_regeneration_replaces_source_wide_annotations_and_survives_r
     with workflow.change("annotations.edit", {}):
         state["entries"][0]["tags"] = ["later"]
         state["entries"][1]["notes"] = "Later note outside the child set"
-    child = workflow.edit_set_members(parent, ["a/shared"], operation="retain")
+    child = workflow.edit_set_members(
+        parent,
+        ["a/shared"],
+        operation="retain",
+        name=f"Fixture set {len(workflow.saved_sets().sets()) + 1}",
+    )
     workflow.select_saved_set(child)
     assert "b/shared" not in {r["file_id"] for r in state["entries"]}
     rebuilt = RecipeReplay(workflow.store).recall(parent.recipe, rebuild=True)
@@ -518,14 +654,18 @@ def test_search_atomic_failure_preserves_tags_sets_and_duplicate_delivery(
         )
 
     operation = flow.store.begin(
-        "search.run", {"population": {}}, parents=[flow.store.head]
+        "search.run",
+        {"population": {"set_id": "search-one", "name": "First search"}},
+        parents=[flow.store.head],
     )
     saved = flow.publish_search_set(operation, result())
     assert flow.publish_search_set(operation, result()).set_id == saved.set_id
     assert len(flow.saved_sets().sets()) == 1
     annotations = AnnotationStore(flow.store).entries(flow.annotation_ref)
     next_operation = flow.store.begin(
-        "search.run", {"population": {}}, parents=[flow.store.head]
+        "search.run",
+        {"population": {"set_id": "search-two", "name": "Second search"}},
+        parents=[flow.store.head],
     )
 
     def fail(_):
@@ -625,7 +765,9 @@ def test_source_annotations_are_queryable_without_loading_neurons_into_data(
     query = NeuronQuery(
         QueryGroup("all", (QueryCondition("tags", "all", ("imported",)),))
     )
-    request = flow.capture_query_request(query)
+    request = flow.capture_query_request(
+        query, name=f"Fixture set {len(flow.saved_sets().sets()) + 1}"
+    )
     with NeuronDatabase(source) as db:
         result = execute_compound_query(
             db,

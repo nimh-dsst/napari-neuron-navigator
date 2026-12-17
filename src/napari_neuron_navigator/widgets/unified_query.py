@@ -10,6 +10,7 @@ from qtpy.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -65,6 +66,12 @@ class UnifiedQueryWidget(QWidget):
         layout.addWidget(self.summary)
         self.editor.query_changed.connect(self._update_summary)
         row = QHBoxLayout()
+        row.addWidget(QLabel("New set name (required):"))
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("Name the query result before running")
+        row.addWidget(self.name_edit)
+        layout.addLayout(row)
+        row = QHBoxLayout()
         self.run_button = QPushButton(
             "Run Query / Create Set — Keep Current Annotations"
         )
@@ -96,6 +103,8 @@ class UnifiedQueryWidget(QWidget):
         self.scope.currentIndexChanged.connect(self.refresh_catalog)
         self.editor.query_changed.connect(self._draft_changed)
         self.scope.currentIndexChanged.connect(self._draft_changed)
+        self.name_edit.textChanged.connect(self._draft_changed)
+        self._validate_draft()
         self.timer = QTimer(self)
         self.timer.setInterval(1200)
         self.timer.timeout.connect(self.refresh_catalog)
@@ -232,6 +241,7 @@ class UnifiedQueryWidget(QWidget):
                         raise ValueError(
                             "Build a compatible regional profile to run this condition."
                         )
+            flow.validate_set_name(self.name_edit.text())
         except (ValueError, KeyError, TypeError, RuntimeError) as exc:
             error = str(exc)
         self.prerequisites.setText(
@@ -249,9 +259,11 @@ class UnifiedQueryWidget(QWidget):
             "version": 1,
             "query": self.editor.query().to_state(),
             "scope": self.scope.currentData(),
+            "name": self.name_edit.text(),
         }
 
     def restore_state(self, state):
+        self.name_edit.setText(state.get("name", ""))
         self.editor.set_query(NeuronQuery.from_state(state.get("query")))
         self.scope.setCurrentIndex(
             max(0, self.scope.findData(state.get("scope", "source")))
@@ -266,6 +278,7 @@ class UnifiedQueryWidget(QWidget):
             flow.require_project(source=True)
             if self.owner._db is None:
                 raise ValueError("Load a source Parquet before running a query.")
+            name = flow.validate_set_name(self.name_edit.text())
             query = self.editor.query()
             conditions = tuple(walk_conditions(query.root))
             spatial = any(isinstance(c, SPATIAL_CONDITIONS) for c in conditions)
@@ -302,7 +315,10 @@ class UnifiedQueryWidget(QWidget):
             if needs_atlas:
                 bindings["atlas_identity"] = self.atlas_identity()
             request = flow.capture_query_request(
-                query, selected_set=self.scope.currentData() == "set", bindings=bindings
+                query,
+                selected_set=self.scope.currentData() == "set",
+                bindings=bindings,
+                name=name,
             )
             worker = CompoundQueryWorker(
                 self.owner._db.parquet_path,
@@ -342,6 +358,7 @@ class UnifiedQueryWidget(QWidget):
             thread.finished.connect(lambda: self._cleanup(thread))
             thread.finished.connect(thread.deleteLater)
             self.run_button.setEnabled(False)
+            self.name_edit.setEnabled(False)
             self.cancel_button.setEnabled(True)
             self.progress.show()
             self.status.setText("Inputs recorded; evaluating query…")
@@ -418,6 +435,7 @@ class UnifiedQueryWidget(QWidget):
             self.thread = self.worker = None
             self._run = None
             self.run_button.setEnabled(True)
+            self.name_edit.setEnabled(True)
             self.cancel_button.setEnabled(False)
             self.progress.hide()
             self._validate_draft()

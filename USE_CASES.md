@@ -922,7 +922,8 @@ their exact numeric IDs independently in Query. Each completed query saves a set
    selected top-level parents. Query editing does not change the selection.
 3. **Action:** In **Query**, **Add rule → Custom region node membership**, click
    **Use Reference Selection**, and choose **Soma** node types and **Parquet
-   superset** scope. Click **Run Query / Create Set — Keep Current Annotations**.
+   superset** scope. Fill **New set name (required)** and click **Run Query /
+   Create Set — Keep Current Annotations**. Use a fresh name for later runs.
    **Expected:** Exact custom IDs are captured without descendant expansion.
    A new saved set contains the independently expected distinct file IDs.
 4. **Action:** Edit using **Choose Regions…**, then run with **Selected set**
@@ -2709,7 +2710,9 @@ of dendritic projections mislabeled as type `2` has not been quantified.
    afterward does not silently replace that captured reference.
 3. **Action:** Set **Input neurons** to **Whole Parquet**, leave Region Filters
    and Voxel Node Filters empty, set **Top results** lower than the available
-   candidate count, and click **Run Search**.
+   candidate count, enter `Whole-source similarity` in **New set name
+   (required)**, and click **Run Search**. Enter a fresh name before each later
+   search; a blank or reused name blocks generation before preflight.
    **Expected:** Search runs in the background and returns at most the requested
    number of non-reference neurons. Rows are ordered by ascending **Pearson
    distance (1 - r)**, with `file_id` breaking ties. The results table defaults
@@ -2926,10 +2929,13 @@ keeps current neuron annotations; historical regeneration is a separate action.
    **Expected:** Feedback names missing inputs. A cleared root explicitly means
    all neurons in scope; an unfinished new rule blocks execution.
 2. **Action:** **Add rule → Atlas node membership → Choose Regions…**; choose
-   MOs5, **Include child regions**, **Soma**, and **Parquet superset**. Click
-   **Run Query / Create Set — Keep Current Annotations** twice.
-   **Expected:** Each success automatically saves a distinct named set without
-   a naming prompt. Data identifies its selected set. Membership is unique by
+   MOs5, **Include child regions**, **Soma**, and **Parquet superset**. Enter
+   `MOs5 first run` in **New set name (required)** and click **Run Query / Create
+   Set — Keep Current Annotations**. Repeat with `MOs5 second run`; use a fresh
+   name before every later query in this workflow, including mask conditions.
+   **Expected:** Blank names and existing names block execution. Each success
+   saves a distinct set with its entered name. Data identifies its selected set.
+   Membership is unique by
    file ID despite repeated display neuron IDs. Type exclusions are reported.
    The condition and query summary show `MOs5 + descendants`, using the
    selected acronym without listing numeric IDs or individual child regions.
@@ -3548,7 +3554,8 @@ undoing, and recoloring use explicit action scopes and preserve neuron identity.
 
 **Capability**
 
-Automatically save populations from queries, committed filters, manual edits,
+Require a name before generating and saving populations from queries,
+committed filters, manual edits,
 union/intersection/subtraction, and Search. Subtraction keeps the members of one
 set that are absent from another. Recall loads members with current annotations.
 Regeneration verifies historical recipes before destructive source-wide
@@ -3565,10 +3572,30 @@ provenance for inspection.
   tags; retain unrelated annotations. Repeated display IDs are useful controls.
 - Use a fresh project or copy for destructive regeneration checks.
 
+**Required naming**
+
+- Before every Query run, including atlas/custom region, regional-profile, and
+  mask queries, fill **New set name (required)**. Before **Run Search**, fill the
+  Search field with the same label. In Data, enter **New set name** before
+  **Apply Filter / Create Set** or **Sets → Create New Set**; both buttons use
+  the same Data name field. Each generation needs a fresh name, even when its
+  conditions repeat.
+- Union, intersection, subtraction, adding/removing neurons, and saving
+  displayed matches before clustering open **Name New Set**. Enter **New set
+  name (required)** and click **Create Set**. **Cancel** creates nothing.
+- For each route, first try an empty name and whitespace only. Generation must
+  remain blocked and create no population or worker operation. Try an existing
+  name with different capitalization; it must be rejected. A running query or
+  Search reserves its name until it completes, fails, or is cancelled. Leading
+  and trailing whitespace is trimmed; the chosen name is retained in Sets and
+  provenance without an automatic numeric suffix. Recall and regeneration use
+  their recorded sets and do not require naming a new set.
+
 **Steps and expected results**
 
-1. **Action:** Preview Data **Tags → Has all → set-check-TH**. In **Sets**, enter
-   `TH set` and **Create New Set**. Recall the original cohort and repeat for CP.
+1. **Action:** Preview Data **Tags → Has all → set-check-TH**. Enter `TH set`
+   in **New set name**, then expand **Sets** and **Create New Set**. Recall the
+   original cohort and repeat for CP.
    **Expected:** Two saved children each have two members; the parent remains
    available. Preview edits alone create no population. **Apply Filter / Create
    Set** also commits a child. Update Set from Query and Clear Table are absent.
@@ -3581,12 +3608,14 @@ provenance for inspection.
    **Expected:** Loading preserves the Data preview. Running uses current
    annotations and saves a distinct set ID. Renaming preserves membership/recipe.
 4. **Action:** Multi-select TH and CP and click **Union Sets / Create Set**, then
-   **Intersect Sets / Create Set**. Test disjoint and cross-source inputs.
+   **Intersect Sets / Create Set**, naming each result in **Name New Set**.
+   Test disjoint and cross-source inputs.
    **Expected:** Union is A/B/C, intersection is A. Empty intersections save
    valid sets. Different source revisions are rejected. Recipes retain all
    exact input revisions; no original membership changes.
 5. **Action:** Multi-select TH and CP, click **Subtract Sets / Create Set**,
-   choose `TH set − CP set` in **Subtract Sets**, and click **OK**. Select the
+   choose `TH set − CP set` in **Subtract Sets**, and click **OK**. Name the result
+   `TH only` in **Name New Set** and click **Create Set**. Select the
    original inputs again and repeat with `CP set − TH set`. Try **Cancel**, zero,
    one, and three selected sets, disjoint sets, sets with identical membership,
    an empty input, and inputs from different source revisions.
@@ -3681,6 +3710,10 @@ provenance for inspection.
   catalog, view restoration, and offline export. Graph and durable-project
   tests cover retained deletion records after reopening. These checks do not
   mark the complete manual workflow as passed.
+  Required-name regression checks cover Query and mask inputs, filter commits,
+  Search before preflight, set operations, naming cancellation, whitespace,
+  duplicate and pending names, and keeping explicit names in saved recipes.
+  The revised naming workflow has not been manually exercised in napari.
   Repeat with a new destination:
   `pixi run python scripts/verify_set_recipe_workflow.py --source isocortex_total_right_brainglobe_flatmap.parquet --output /private/tmp/compound-set-check`.
 
@@ -3714,7 +3747,7 @@ explicit coordinate interpretation and optional nearest-neighbor alignment.
    **Expected:** The same layer becomes available in the selector; select it explicitly for this condition. A status
    confirms registration. No additional layer or volume is created. All positive
    values, including integer labels greater than one, belong to the query mask.
-2. **Action:** Inspect the mask summary, then choose **Search scope: Parquet superset**, **Node types: All node types**, and **Run Query / Create Set — Keep Current Annotations**. Repeat with **Selected set** and another node-type selection.
+2. **Action:** Inspect the mask summary, then choose **Search scope: Parquet superset** and **Node types: All node types**. Fill **New set name (required)** before **Run Query / Create Set — Keep Current Annotations**. Repeat with **Selected set**, another node-type selection, and a fresh set name.
    **Expected:** Every successful background query, including zero matches, saves a new set with pinned mask UUID/revision and exclusion policy. Source-neuron exclusions cannot be inferred from a standalone TIF;
    the summary states this when no source identities are recorded. Known source
    metadata on an existing generated mask is preserved when registering it.

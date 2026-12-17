@@ -108,6 +108,7 @@ def main():
             )
         )
     )
+    owner._query_panel.name_edit.setText("MOs soma cohort")
     owner._query_panel.run_button.click()
     wait(lambda: owner._query_panel.thread is None)
     table = owner._neuron_table

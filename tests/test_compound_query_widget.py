@@ -32,6 +32,94 @@ def start(owner, tmp_path):
     owner._load_parquet_path(source)
 
 
+@pytest.mark.parametrize("kind", ["metadata", "atlas", "custom", "mask"])
+def test_query_requires_name_before_starting_work(owner, tmp_path, monkeypatch, kind):
+    from napari_neuron_navigator.neuron_query import MaskMembershipCondition
+
+    start(owner, tmp_path)
+    panel, flow = owner._query_panel, owner._workflow
+    conditions = {
+        "metadata": QueryCondition("tags", "any", ("reviewed",)),
+        "atlas": RegionNodeCondition((11,)),
+        "custom": RegionNodeCondition((11,), origin="custom"),
+        "mask": MaskMembershipCondition(("mask",), ("1",)),
+    }
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (conditions[kind],))))
+    before = len(flow.store.data["operations"])
+
+    def unexpected():
+        pytest.fail("An unnamed query must not read masks or launch a worker")
+
+    monkeypatch.setattr(owner, "_generated_mask_layers", unexpected)
+    for value in ("", "  \t "):
+        panel.name_edit.setText(value)
+        assert not panel.run_button.isEnabled()
+        panel.run_query()
+        assert panel.thread is None
+        assert "Enter a set name" in panel.status.text()
+        assert len(flow.store.data["operations"]) == before
+        assert flow.saved_sets().sets() == ()
+
+
+def test_query_and_filter_keep_explicit_names_and_block_blank_or_duplicate_names(
+    owner, qt_app, tmp_path
+):
+    start(owner, tmp_path)
+    panel, flow, table = owner._query_panel, owner._workflow, owner._neuron_table
+    panel.name_edit.setText("  All source neurons  ")
+    panel.run_button.click()
+    assert not panel.name_edit.isEnabled()
+    wait_query(qt_app, panel)
+    parent = flow.active_set()
+    assert parent.name == "All source neurons"
+    assert panel.name_edit.isEnabled()
+    assert not panel.run_button.isEnabled()  # Reusing the saved name is invalid.
+    count = len(flow.store.data["operations"])
+    panel.run_query()
+    assert "already exists" in panel.status.text()
+    assert len(flow.store.data["operations"]) == count
+    table.set_query(NeuronQuery(text="s1/"))
+    assert not table.apply_filter_button.isEnabled()
+    assert table.commit_filter() is None
+    table.set_name_edit.setText(" \t ")
+    assert table.commit_filter() is None
+    assert len(flow.saved_sets().sets()) == 1
+    table.set_name_edit.setText("  Selected subject  ")
+    table.apply_filter_button.click()
+    assert flow.active_set().name == "Selected subject"
+    assert flow.active_set().members == ("s1/shared",)
+    assert flow.saved_sets().get(parent.set_id) == parent
+
+
+def test_search_requires_and_captures_a_name_before_preflight(
+    owner, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from napari_neuron_navigator.analysis.search import VoxelSearchRequest
+
+    start(owner, tmp_path)
+    search, flow = owner._search_tab, owner._workflow
+    search._atlas = SimpleNamespace(resolution=(25.0, 25.0, 25.0))
+    launched = []
+    monkeypatch.setattr(search, "_start_thread", lambda *args: launched.append(args))
+    before = len(flow.store.data["operations"])
+    search.name_edit.setText("  ")
+    search._run_search()
+    assert "Enter a set name" in search._status_label.text()
+    assert launched == []
+    assert len(flow.store.data["operations"]) == before
+    request = VoxelSearchRequest(reference_file_ids=("s1/shared",))
+    monkeypatch.setattr(search, "_build_request", lambda: request)
+    search.name_edit.setText("  Similar neurons  ")
+    search._run_search()
+    assert len(launched) == 1
+    operation = flow.store.data["operations"][search._recipe_operation_id]
+    assert operation["parameters"]["population"]["name"] == "Similar neurons"
+    assert search._pending_set_name == "Similar neurons"
+    flow.fail(search._recipe_operation_id, "Test finished before computation")
+
+
 def test_query_creates_set_before_display_and_filter_creates_child(
     owner, qt_app, tmp_path
 ):
@@ -42,6 +130,9 @@ def test_query_creates_set_before_display_and_filter_creates_child(
     assert not any(
         button.text() == "Clear Table" for button in owner.findChildren(QPushButton)
     )
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_button.click()
     wait_query(qt_app, panel)
     parent = owner._workflow.active_set()
@@ -51,6 +142,7 @@ def test_query_creates_set_before_display_and_filter_creates_child(
     table.set_query(NeuronQuery(text="s1/"))
     assert table.displayed_file_ids() == ["s1/shared"]
     assert owner._workflow.active_set().members == parent.members
+    table.set_name_edit.setText("Filtered fixture")
     table.apply_filter_button.click()
     child = owner._workflow.active_set()
     assert child.members == ("s1/shared",)
@@ -61,6 +153,9 @@ def test_query_creates_set_before_display_and_filter_creates_child(
 def test_manual_removal_and_recall_keep_current_annotations(owner, qt_app, tmp_path):
     start(owner, tmp_path)
     panel, table, flow = owner._query_panel, owner._neuron_table, owner._workflow
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_button.click()
     wait_query(qt_app, panel)
     parent = flow.active_set()
@@ -145,6 +240,9 @@ def test_switching_to_profile_emits_only_a_complete_editor(
 
 def test_load_saved_query_keeps_current_data_filter(owner, qt_app, tmp_path):
     start(owner, tmp_path)
+    owner._query_panel.name_edit.setText(
+        f"Query fixture {len(owner._query_panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     owner._query_panel.run_button.click()
     wait_query(qt_app, owner._query_panel)
     table = owner._neuron_table
@@ -168,10 +266,18 @@ def test_manual_picker_keeps_file_ids_distinct_and_rejects_invalid_additions(
     from napari_neuron_navigator.widgets.neuron_picker import NeuronPickerDialog
 
     start(owner, tmp_path)
+    owner._query_panel.name_edit.setText(
+        f"Query fixture {len(owner._query_panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     owner._query_panel.run_button.click()
     wait_query(qt_app, owner._query_panel)
     flow = owner._workflow
-    parent = flow.edit_set_members(flow.active_set(), ["s1/shared"], operation="retain")
+    parent = flow.edit_set_members(
+        flow.active_set(),
+        ["s1/shared"],
+        operation="retain",
+        name=f"Fixture set {len(flow.saved_sets().sets()) + 1}",
+    )
     picker = NeuronPickerDialog(owner._db.get_neuron_catalog())
     picker.search.setText("s2/")
     visible = [
@@ -182,12 +288,22 @@ def test_manual_picker_keeps_file_ids_distinct_and_rejects_invalid_additions(
     assert len(visible) == 1
     visible[0].setSelected(True)
     picker.pasted.setPlainText("s3/shared, s2/shared\ns1/shared")
-    added = flow.edit_set_members(parent, picker.selected_file_ids(), operation="add")
+    added = flow.edit_set_members(
+        parent,
+        picker.selected_file_ids(),
+        operation="add",
+        name=f"Fixture set {len(flow.saved_sets().sets()) + 1}",
+    )
     assert added.members == ("s1/shared", "s2/shared", "s3/shared")
     before = flow.saved_sets().to_state()
     picker.pasted.setPlainText("shared")
     with pytest.raises(ValueError, match="Unknown file_id"):
-        flow.edit_set_members(parent, picker.selected_file_ids(), operation="add")
+        flow.edit_set_members(
+            parent,
+            picker.selected_file_ids(),
+            operation="add",
+            name=f"Fixture set {len(flow.saved_sets().sets()) + 1}",
+        )
     assert flow.saved_sets().to_state() == before
     picker.close()
 
@@ -196,6 +312,9 @@ def test_remove_unselected_saves_a_child_and_exact_removal_recipe(
     owner, qt_app, tmp_path
 ):
     start(owner, tmp_path)
+    owner._query_panel.name_edit.setText(
+        f"Query fixture {len(owner._query_panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     owner._query_panel.run_button.click()
     wait_query(qt_app, owner._query_panel)
     table, flow = owner._neuron_table, owner._workflow
@@ -361,6 +480,9 @@ def test_region_labels_use_acronyms_and_keep_descendants_collapsed_after_reload(
     assert "descendants" not in panel.summary.text()
     reference.set_include_children_enabled(True)
     leaf._use_reference()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_query()
     wait_query(qt_app, panel)
     saved = owner._workflow.active_set()
@@ -441,6 +563,9 @@ def test_mask_set_regenerates_after_restart_from_pinned_array_without_result_cac
         (identity,), (str(layer.metadata.get("mask_revision", 0)),), (1,), False
     )
     owner._query_panel.editor.set_query(NeuronQuery(QueryGroup("all", (condition,))))
+    owner._query_panel.name_edit.setText(
+        f"Query fixture {len(owner._query_panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     owner._query_panel.run_query()
     wait_query(qt_app, owner._query_panel)
     item = owner._workflow.active_set()

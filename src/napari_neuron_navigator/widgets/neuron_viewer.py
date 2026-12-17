@@ -8578,6 +8578,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         from ..analysis.compound_query import execute_compound_query
         from ..annotation_store import AnnotationStore
         from ..neuron_query import NeuronQuery, QueryGroup, RegionNodeCondition
+        from .set_name import request_set_name
+
+        name = request_set_name(self, workflow)
+        if name is None:
+            raise ValueError("Set generation cancelled.")
 
         if kind == "region.atlas":
             wanted = set(regions)
@@ -8616,6 +8621,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         request = workflow.capture_query_request(
             NeuronQuery(QueryGroup("all", (condition,))),
             selected_set=file_ids is not None,
+            name=name,
         )
         operation = workflow.begin_query_set(request)
         try:
@@ -9426,8 +9432,15 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             parent = flow.active_set()
             if parent is None:
                 raise ValueError("Select a saved set first.")
+            from .set_name import request_set_name
+
+            name = request_set_name(self, flow)
+            if name is None:
+                return
             self._cache_scene_display_state(self._current_table_file_ids_in_scene())
-            result = flow.edit_set_members(parent, file_ids, operation=operation)
+            result = flow.edit_set_members(
+                parent, file_ids, operation=operation, name=name
+            )
             flow.select_saved_set(result)
             self._discard_scene_display_state(self._current_table_file_ids())
             self._sync_after_neuron_table_membership_change()

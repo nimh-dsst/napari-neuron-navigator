@@ -12,7 +12,7 @@ from .neuron_query import (
     QueryCondition,
     QueryGroup,
 )
-from .neuron_sets import NeuronSetStore
+from .neuron_sets import NeuronSetStore, require_set_name
 from .neuron_state import NeuronEntry
 from .provenance_transitions import record_transition
 
@@ -46,6 +46,7 @@ class SavedPopulationWorkflow:
 
         self.flush_inputs()
         self.require_project(source=True)
+        name = self.validate_set_name(name)
         parent = self.active_set() if selected_set else None
         if selected_set and parent is None:
             raise ProvenanceError("Select a saved set before using Selected set scope.")
@@ -101,19 +102,41 @@ class SavedPopulationWorkflow:
             scope_set_id=parent.set_id if parent else "",
             scope_revision=parent.recipe["operation_id"] if parent else "",
             bindings=inputs,
-            output_name=name or self._unique_set_name("Query"),
+            output_name=name,
         )
 
-    def _unique_set_name(self, prefix):
-        names = {item.name.casefold() for item in self.saved_sets().sets()}
-        index = 1
-        while f"{prefix} {index}".casefold() in names:
-            index += 1
-        return f"{prefix} {index}"
+    def validate_set_name(self, name, *, set_id=None):
+        """Require a user name, including conflicts with computations in progress."""
+        name = require_set_name(name)
+        if any(
+            item.name.casefold() == name.casefold() and item.set_id != set_id
+            for item in self.saved_sets().sets()
+        ):
+            raise ProvenanceError("A neuron set with that name already exists.")
+        for operation in self.store.data.get("operations", {}).values():
+            if operation.get("status") != "running":
+                continue
+            params = operation.get("parameters", {})
+            request = params.get("request", {})
+            pending_name = request.get("output_name")
+            pending_id = request.get("output_set_id")
+            if not pending_name:
+                pending_name = params.get("population", {}).get("name")
+                pending_id = params.get("population", {}).get("set_id")
+            if (
+                pending_name
+                and pending_name.casefold() == name.casefold()
+                and (set_id is None or pending_id != set_id)
+            ):
+                raise ProvenanceError(
+                    "A set with that name is already being generated."
+                )
+        return name
 
     def begin_query_set(self, request, *, worker=None):
         """Record inputs durably before computation without locking Data selection."""
         self.require_project(source=True)
+        self.validate_set_name(request.output_name, set_id=request.output_set_id)
         parameters = {"request": request.to_state(), "run_id": request.run_id}
         if worker is not None:
             from .provenance_replay import worker_specification
@@ -173,7 +196,7 @@ class SavedPopulationWorkflow:
         return self._publish_population(
             result.file_ids,
             query=request.query,
-            name=request.output_name or "Query",
+            name=request.output_name,
             set_id=request.output_set_id,
             run_id=request.run_id,
             operation_id=operation_id,
@@ -194,7 +217,7 @@ class SavedPopulationWorkflow:
         members,
         *,
         query=None,
-        name="Set",
+        name="",
         set_id=None,
         run_id=None,
         operation_id=None,
@@ -231,8 +254,7 @@ class SavedPopulationWorkflow:
             raise ProvenanceError(
                 "Create a new set; existing set membership is immutable."
             )
-        if any(item.name.casefold() == name.casefold() for item in definitions.sets()):
-            name = self._unique_set_name(name)
+        name = self.validate_set_name(name, set_id=set_id)
         parameters = {**(parameters or {}), "run_id": run_id, "set_id": set_id}
         identity = operation_id or self.store.begin(
             kind, parameters, parents=parents, source_id=source_id
@@ -359,6 +381,7 @@ class SavedPopulationWorkflow:
             raise ProvenanceError("Choose add, remove, or retain.")
         if parent.recipe["source_id"] != self.store.data["active_source"]:
             raise ProvenanceError("The set belongs to another source revision.")
+        name = self.validate_set_name(name)
         requested = set(map(str, file_ids))
         if operation == "add":
             from .db import NeuronDatabase
@@ -400,7 +423,7 @@ class SavedPopulationWorkflow:
             members,
             kind="set.membership",
             query=query,
-            name=name or self._unique_set_name(f"{parent.name} {operation}"),
+            name=name,
             parameters={
                 "operation": operation,
                 "file_ids": sorted(requested),
@@ -429,6 +452,7 @@ class SavedPopulationWorkflow:
         source = self.store.data["active_source"]
         if any(item.recipe["source_id"] != source for item in items):
             raise ProvenanceError("Set operations require the same source revision.")
+        name = self.validate_set_name(name)
         groups = [set(item.members) for item in items]
         members = {
             "union": set.union,
@@ -453,7 +477,7 @@ class SavedPopulationWorkflow:
                     ),
                 )
             ),
-            name=name or self._unique_set_name(operation.title()),
+            name=name,
             parameters={
                 "operation": operation,
                 "inputs": [item.recipe for item in items],
@@ -465,6 +489,9 @@ class SavedPopulationWorkflow:
         """Save references, hits, rankings and per-run annotations atomically."""
         operation = self.store.data["operations"][operation_id]
         specification = operation["parameters"].get("population", {})
+        name = self.validate_set_name(
+            specification.get("name", ""), set_id=specification.get("set_id")
+        )
         references = tuple(map(str, result.reference_file_ids))
         hits = tuple(map(str, result.hits["file_id"]))
         current = AnnotationStore(self.store).entries(self.annotation_ref)
@@ -504,7 +531,7 @@ class SavedPopulationWorkflow:
             [*references, *hits],
             operation_id=operation_id,
             kind="search.run",
-            name=specification.get("name", self._unique_set_name("Search")),
+            name=name,
             set_id=specification.get("set_id"),
             run_id=operation_id,
             parameters={

@@ -58,6 +58,9 @@ def query_owner(owner, qt_app, profile_atlas, tmp_path):
     panel.editor.set_query(
         NeuronQuery(QueryGroup("all", (RegionNodeCondition((11,), (1,)),)))
     )
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_query()
     wait_query(qt_app, panel)
     assert panel.status.text().startswith("Saved"), panel.status.text()
@@ -92,6 +95,9 @@ def test_profile_query_saves_child_then_tags_members_without_losing_parent_annot
     owner = query_owner
     flow, table, panel = owner._workflow, owner._neuron_table, owner._query_panel
     parent = flow.active_set()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_query()
     wait_query(qt_app, panel)
     child = flow.active_set()
@@ -124,6 +130,9 @@ def test_zero_matches_still_create_a_saved_empty_set(query_owner, qt_app):
             )
         )
     )
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_query()
     wait_query(qt_app, panel)
     child = owner._workflow.active_set()
@@ -138,7 +147,15 @@ def test_switching_data_during_query_keeps_captured_scope_and_new_selection(
     owner, panel = query_owner, query_owner._query_panel
     flow = owner._workflow
     parent = flow.active_set()
-    other = flow.edit_set_members(parent, (), operation="retain")
+    other = flow.edit_set_members(
+        parent,
+        (),
+        operation="retain",
+        name=f"Fixture set {len(flow.saved_sets().sets()) + 1}",
+    )
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_query()
     flow.select_saved_set(other)
     wait_query(qt_app, panel)
@@ -157,6 +174,7 @@ def test_unfinished_conditions_block_run_and_empty_metadata_selection_is_valid(
     query_owner, qt_app
 ):
     owner, panel = query_owner, query_owner._query_panel
+    panel.name_edit.setText("Empty metadata result")
     panel.editor.set_query(NeuronQuery(QueryGroup("all", (RegionNodeCondition(),))))
     panel._validate_draft()
     assert not panel.run_button.isEnabled()
@@ -165,6 +183,9 @@ def test_unfinished_conditions_block_run_and_empty_metadata_selection_is_valid(
     )
     panel._validate_draft()
     assert panel.run_button.isEnabled()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_button.click()
     wait_query(qt_app, panel)
     assert owner._workflow.active_set().members == ()
@@ -173,6 +194,9 @@ def test_unfinished_conditions_block_run_and_empty_metadata_selection_is_valid(
 def test_cancel_discards_queued_completion_without_new_set_or_tags(query_owner, qt_app):
     owner, panel = query_owner, query_owner._query_panel
     before = owner._workflow.saved_sets().to_state()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_query()
     panel.cancel()
     wait_query(qt_app, panel)
@@ -200,6 +224,9 @@ def test_regenerate_menu_restores_historical_annotations_after_restart(
     from tests.test_provenance_widget import wait_task
 
     owner, panel = query_owner, query_owner._query_panel
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
     panel.run_query()
     wait_query(qt_app, panel)
     child = owner._workflow.active_set()

@@ -539,6 +539,7 @@ class ProjectWorkflow(SavedPopulationWorkflow):
 
         self.require_project(source=True)
         set_id = set_id or uuid4().hex
+        name = self.validate_set_name(name, set_id=set_id)
         catalog = self.store.data.get("saved_sets", {}).get("sets", ())
         if any(
             item["name"].casefold() == name.strip().casefold()
@@ -609,6 +610,8 @@ class ProjectWorkflow(SavedPopulationWorkflow):
         from .provenance_replay import worker_specification
 
         self.require_project(source=True)
+        if type(worker).__name__ == "SearchWorker":
+            name = self.validate_set_name(name)
         is_clustering = (
             "Cluster" in type(worker).__name__ or "Correlation" in type(worker).__name__
         )
@@ -656,7 +659,7 @@ class ProjectWorkflow(SavedPopulationWorkflow):
                     "input_active_set": state.get("active_set"),
                     "population": {
                         "set_id": uuid4().hex,
-                        "name": self._unique_set_name("Search"),
+                        "name": name,
                     },
                 },
                 parents=list(

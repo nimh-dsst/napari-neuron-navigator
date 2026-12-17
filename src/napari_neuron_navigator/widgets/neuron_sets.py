@@ -9,7 +9,6 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -19,6 +18,7 @@ from qtpy.QtWidgets import (
 
 from ..neuron_query import QueryContext, QueryEvaluator
 from ..neuron_sets import NeuronSetStore
+from .set_name import request_set_name
 
 
 class NeuronSetsWidget(QWidget):
@@ -37,10 +37,12 @@ class NeuronSetsWidget(QWidget):
         hint.setWordWrap(True)
         layout.addWidget(hint)
         row = QHBoxLayout()
-        self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("Set name")
-        row.addWidget(self.name_edit)
+        self.name_edit = table.set_name_edit
         self.create_button = QPushButton("Create New Set")
+        self.create_button.setEnabled(False)
+        self.name_edit.textChanged.connect(
+            lambda text: self.create_button.setEnabled(bool(text.strip()))
+        )
         self.create_button.clicked.connect(self.create_set)
         row.addWidget(self.create_button)
         layout.addLayout(row)
@@ -107,7 +109,6 @@ class NeuronSetsWidget(QWidget):
     def _selection_changed(self):
         item = self._definition(self.selected_id())
         if item:
-            self.name_edit.setText(item.name)
             self.revision_combo.clear()
             self.revision_combo.addItem(
                 "Current saved revision"
@@ -169,7 +170,8 @@ class NeuronSetsWidget(QWidget):
             self.table.flush_query_edits()
             workflow = self.table.__dict__.get("_workflow")
             if workflow and workflow.store:
-                item = self.table.commit_filter(self.name_edit.text().strip())
+                name = workflow.validate_set_name(self.name_edit.text())
+                item = self.table.commit_filter(name)
                 if item is None:
                     self.status.setText(
                         "Select a saved set and a valid metadata filter before creating a new set."
@@ -277,7 +279,12 @@ class NeuronSetsWidget(QWidget):
                     return
                 if direction == directions[1]:
                     items.reverse()
-            result = flow.combine_saved_sets(items, operation=operation)
+            if len(items) < 2:
+                raise ValueError("Select at least two sets to combine.")
+            name = request_set_name(self, flow)
+            if name is None:
+                return
+            result = flow.combine_saved_sets(items, operation=operation, name=name)
             flow.select_saved_set(result)
             self.changed.emit()
             count = len(result.members)
@@ -297,6 +304,9 @@ class NeuronSetsWidget(QWidget):
             self.status.setText("Select a saved set first.")
             return
         flow = self.table._workflow
+        name = request_set_name(self, flow)
+        if name is None:
+            return
         path = flow.store.data["sources"][item.recipe["source_id"]]["path"]
 
         def read_catalog(_progress, cancelled):
@@ -308,7 +318,7 @@ class NeuronSetsWidget(QWidget):
             if dialog.exec() == dialog.Accepted:
                 try:
                     result = flow.edit_set_members(
-                        item, dialog.selected_file_ids(), operation="add"
+                        item, dialog.selected_file_ids(), operation="add", name=name
                     )
                     flow.select_saved_set(result)
                     self.changed.emit()

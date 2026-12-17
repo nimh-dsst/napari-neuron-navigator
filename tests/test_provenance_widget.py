@@ -26,6 +26,15 @@ def wait_task(app, owner):
 @pytest.fixture
 def owner(qt_app, viewer_model, monkeypatch):
     from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
+    from napari_neuron_navigator.widgets.set_name import SetNameDialog
+
+    def name_child(dialog):
+        dialog.name_edit.setText(
+            f"Fixture child {len(dialog.workflow.saved_sets().sets()) + 1}"
+        )
+        return dialog.Accepted
+
+    monkeypatch.setattr(SetNameDialog, "exec", name_child)
 
     monkeypatch.setattr(
         NeuronViewerWidget, "_start_cached_template_autoload", lambda *_: None
@@ -72,7 +81,9 @@ def create_population(owner, file_ids=None):
             QueryGroup("all", (QueryCondition("files", "in", tuple(file_ids)),))
         )
     )
-    request = flow.capture_query_request(query)
+    request = flow.capture_query_request(
+        query, name=f"Fixture set {len(flow.saved_sets().sets()) + 1}"
+    )
     with NeuronDatabase(flow.store.data["sources"][request.source_id]["path"]) as db:
         result = execute_compound_query(
             db,
@@ -203,6 +214,7 @@ def test_create_new_set_preserves_parent_and_prior_result(owner, recipe_project)
     item = owner._workflow.active_set()
     owner._workflow.select_saved_set(parent)
     table.set_query(NeuronQuery(text="subject-b", search_field="file_id"))
+    panel.name_edit.setText("Versioned second result")
     panel.create_set()
     updated = owner._workflow.active_set()
     assert updated.members == ("subject-b/shared",)
@@ -229,6 +241,7 @@ def test_set_save_flushes_search_typing_and_preserves_latest_catalog(
     old = RecipeReplay(owner._workflow.store).recall(item.recipe)
     owner._workflow.select_saved_set(parent)
     table.set_query(NeuronQuery(text="subject-b"))
+    panel.name_edit.setText("Typed second query")
     panel.create_set()
     latest = owner._workflow.active_set()
     owner._workflow.select_saved_set(item)

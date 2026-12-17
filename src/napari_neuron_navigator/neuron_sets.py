@@ -8,6 +8,13 @@ from uuid import uuid4
 from .neuron_query import NeuronQuery, QueryContext, QueryEvaluator, annotation_query
 
 
+def require_set_name(name):
+    """Normalize an explicitly supplied population name."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Enter a set name before generating a set.")
+    return name.strip()
+
+
 def AnnotationRule(
     *, tag_filter=None, tag_match="all", tag_count="any", excluded_tags=()
 ):

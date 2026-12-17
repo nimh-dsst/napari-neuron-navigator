@@ -333,6 +333,7 @@ def test_complement_creates_a_new_set_and_pins_the_original_input(
         )
     )
     assert table.displayed_file_ids() == [b]
+    panel.name_edit.setText("Complement result")
     panel.create_set()
     updated = flow.active_set()
     assert updated.members == (b,)
@@ -429,7 +430,12 @@ def test_regeneration_removes_later_assignments_and_annotations_outside_child(
         "Historical soma",
     )
     flow = owner._workflow
-    child = flow.edit_set_members(parent, [parent.members[0]], operation="retain")
+    child = flow.edit_set_members(
+        parent,
+        [parent.members[0]],
+        operation="retain",
+        name=f"Fixture set {len(flow.saved_sets().sets()) + 1}",
+    )
     outside = parent.members[-1]
     owner._neuron_table.apply_metadata_updates(
         {outside: NeuronMetadataUpdate(tags=("later",))}

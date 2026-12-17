@@ -989,8 +989,13 @@ class ProjectWidgetMixin:
         choice.addButton(QMessageBox.Cancel)
         choice.exec()
         if choice.clickedButton() == displayed_members:
+            from .set_name import request_set_name
+
+            name = request_set_name(self, flow)
+            if name is None:
+                raise ProvenanceError("Clustering cancelled before computation.")
             previous = worker_member_ids(worker)
-            child = self._neuron_table.commit_filter()
+            child = self._neuron_table.commit_filter(name)
             if child is None:
                 raise ProvenanceError("The filter could not be committed.")
             ids = (

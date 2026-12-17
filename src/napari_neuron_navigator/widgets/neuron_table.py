@@ -252,7 +252,16 @@ class NeuronTableWidget(QWidget):
         self.columns_combo = MultiSelect("Columns")
         self.columns_combo.selection_changed.connect(self._columns_changed)
         column_row.addWidget(self.columns_combo)
+        column_row.addWidget(QLabel("New set name:"))
+        self.set_name_edit = QLineEdit()
+        self.set_name_edit.setPlaceholderText("New set name (required)")
+        self.set_name_edit.setAccessibleName("New set name (required)")
+        column_row.addWidget(self.set_name_edit)
         self.apply_filter_button = QPushButton("Apply Filter / Create Set")
+        self.apply_filter_button.setEnabled(False)
+        self.set_name_edit.textChanged.connect(
+            lambda text: self.apply_filter_button.setEnabled(bool(text.strip()))
+        )
         self.apply_filter_button.clicked.connect(lambda: self.commit_filter())
         column_row.addWidget(self.apply_filter_button)
         layout.addLayout(column_row)
@@ -1602,7 +1611,7 @@ class NeuronTableWidget(QWidget):
             self.selection_changed.emit(after)
         self._update_tag_action_controls()
 
-    def commit_filter(self, name=""):
+    def commit_filter(self, name=None):
         """Commit metadata preview against every member of the active set."""
         from ..analysis.compound_query import CompoundQueryResult
 
@@ -1610,6 +1619,9 @@ class NeuronTableWidget(QWidget):
         try:
             if workflow is None:
                 raise ValueError("Open a project and select a saved set first.")
+            name = workflow.validate_set_name(
+                self.set_name_edit.text() if name is None else name
+            )
             self.flush_query_edits()
             request = workflow.capture_query_request(
                 self.query(), selected_set=True, name=name
