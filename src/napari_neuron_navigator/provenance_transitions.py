@@ -49,6 +49,12 @@ def pin_self_reference(query, set_id, members, name):
 
 
 KINDS = {
+    "query.run",
+    "set.membership",
+    "set.combine",
+    "set.select",
+    "set.rename",
+    "project.regenerate",
     "search.run",
     "source.open",
     "region.atlas",
@@ -169,6 +175,13 @@ def dependencies(operation, before, after, components, source_root):
             parents.append(value)
 
     cohort = components.get("cohort") or source_root
+    if kind == "set.select":
+        add(params["recipe"]["operation_id"])
+    elif kind == "set.membership":
+        add(params["parent"]["operation_id"])
+    elif kind == "set.combine":
+        for binding in params["inputs"]:
+            add(binding["operation_id"])
     if kind == "source.open":
         return []
     if kind == "cohort.combine":
@@ -232,7 +245,7 @@ def dependencies(operation, before, after, components, source_root):
         add(components.get("assignments", {}).get(origin["assignment_id"]))
     if kind.startswith("annotations."):
         add(components.get("annotations"))
-    if kind in {"project.recall", "project.return"}:
+    if kind in {"project.recall", "project.return", "project.regenerate"}:
         parents = [params["recipe"]["operation_id"]]
     return parents
 
@@ -292,13 +305,29 @@ def record_transition(store, operation, before, after, components):
     input_cohort = components.get("cohort") or source_root
     if kind == "source.open":
         input_cohort = None
-    if kind in {"project.recall", "project.return"}:
+    if kind == "set.select":
+        input_cohort = params["recipe"]["operation_id"]
+    elif kind == "set.membership":
+        input_cohort = params["parent"]["operation_id"]
+    elif kind == "set.combine":
+        input_cohort = params["inputs"][0]["operation_id"]
+    elif kind == "query.run":
+        input_cohort = params.get("request", {}).get("scope_revision") or source_root
+    if kind in {"project.recall", "project.return", "project.regenerate"}:
         input_cohort = params["recipe"]["operation_id"]
     ids_before = [str(row["file_id"]) for row in before.get("entries", ())]
     ids_after = [str(row["file_id"]) for row in after.get("entries", ())]
     cohort = {"action": "keep"}
     if kind == "source.open":
         cohort = {"action": "replace", "file_ids": ids_after}
+    elif kind in {
+        "query.run",
+        "set.membership",
+        "set.combine",
+        "set.select",
+        "search.run",
+    }:
+        cohort = {"action": "computed"}
     elif kind in {"region.atlas", "region.custom", "region.worker"}:
         action = params.get("metadata", {}).get("action", "replace")
         if action != "tag":
@@ -327,6 +356,7 @@ def record_transition(store, operation, before, after, components):
     elif set(ids_after) != set(ids_before) and kind not in {
         "project.recall",
         "project.return",
+        "project.regenerate",
         "project.legacy_import",
     }:
         raise ProvenanceError(f"Unexpected cohort mutation during {kind}.")
@@ -369,7 +399,11 @@ def record_transition(store, operation, before, after, components):
     except ValueError as exc:
         transition["query_error"] = str(exc)  # invalid drafts are retained for repair
     parents = dependencies(operation, before, after, components, source_root)
-    if cohort["action"] != "keep" or kind in {"project.recall", "project.return"}:
+    if cohort["action"] != "keep" or kind in {
+        "project.recall",
+        "project.return",
+        "project.regenerate",
+    }:
         components["cohort"] = identity
     if edits and (
         kind.startswith("annotations.")

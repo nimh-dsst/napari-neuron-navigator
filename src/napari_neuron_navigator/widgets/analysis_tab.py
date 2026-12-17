@@ -601,7 +601,9 @@ class AnalysisTabWidget(QWidget):
                 self._worker_thread is None
                 and getattr(self, "_pending_clustering_request", None) is None
             )
-        self._run_corr_btn.setEnabled(ready and not busy and bool(self._clustering_name_input.text().strip()))
+        self._run_corr_btn.setEnabled(
+            ready and not busy and bool(self._clustering_name_input.text().strip())
+        )
         self._run_heat_btn.setEnabled(ready and not busy)
         self._update_overlap_button_state()
         dendrite_scan = getattr(self, "_voxel_dendrite_scan_btn", None)
@@ -1002,7 +1004,9 @@ class AnalysisTabWidget(QWidget):
         self._clustering_name_input = QLineEdit()
         self._clustering_name_input.setPlaceholderText("Enter a name before running")
         self._clustering_name_input.setAccessibleName("Clustering name")
-        self._clustering_name_input.textChanged.connect(lambda *_: self._update_button_states())
+        self._clustering_name_input.textChanged.connect(
+            lambda *_: self._update_button_states()
+        )
         name_row.addWidget(self._clustering_name_input, 1)
         corr_layout.addLayout(name_row)
 
@@ -1018,7 +1022,8 @@ class AnalysisTabWidget(QWidget):
         self._on_clustering_method_changed(self._clustering_method_combo.currentText())
 
         self._overlap_section = CollapsibleSection(
-            "Voxel Overlap Heatmaps", expanded=True,
+            "Voxel Overlap Heatmaps",
+            expanded=True,
         )
         overlap_layout = self._overlap_section.content_layout()
         overlap_info = QLabel(
@@ -1588,6 +1593,14 @@ class AnalysisTabWidget(QWidget):
     ) -> tuple[bool, list[str] | None, str, int | None]:
         """Resolve the optional current-table restriction for clustering."""
         scope = self._selected_cluster_region_scope()
+        workflow = self.__dict__.get("_workflow")
+        if workflow and workflow.store:
+            parent = workflow.active_set()
+            if parent is None:
+                self._progress_label.setText("Select a saved set before clustering.")
+                return False, [], "selected set", 0
+            if scope != _ANALYSIS_SCOPE_SELECTED:
+                return True, list(parent.members), "selected set", len(parent.members)
         if scope == _ANALYSIS_SCOPE_SELECTED:
             file_ids = self._selected_table_file_ids()
             if len(file_ids) >= 2:
@@ -2209,7 +2222,11 @@ class AnalysisTabWidget(QWidget):
         store = self.__dict__.get("_cluster_assignment_store")
         raw_name = self._clustering_name_input.text()
         try:
-            run_name = store.validate_run_name(raw_name) if store is not None else raw_name.strip()
+            run_name = (
+                store.validate_run_name(raw_name)
+                if store is not None
+                else raw_name.strip()
+            )
             if not run_name:
                 raise ValueError("Enter a clustering name before running clustering.")
         except ValueError as exc:
@@ -2326,10 +2343,14 @@ class AnalysisTabWidget(QWidget):
             clustering_method,
             base_file_ids,
         )
-        self._pending_cluster_context.update(run_name=run_name, name_reservation=reservation)
+        self._pending_cluster_context.update(
+            run_name=run_name, name_reservation=reservation
+        )
         try:
             if workflow is not None:
-                self._recipe_operation_id = workflow.begin("clustering.run", {"name": run_name, "request": json_value(request)})
+                self._recipe_operation_id = workflow.begin(
+                    "clustering.run", {"name": run_name, "request": json_value(request)}
+                )
             self._start_clustering_preflight(request)
         except ProvenanceError as exc:
             self._release_pending_run_name()
@@ -2653,7 +2674,8 @@ class AnalysisTabWidget(QWidget):
             active = self._active_voxel_overlap_assignment()
             inputs_label.setText(
                 f"Exclusions: active run '{active.name}'."
-                if active is not None else "Exclusions: current Clustering settings."
+                if active is not None
+                else "Exclusions: current Clustering settings."
             )
         status = getattr(self, "_overlap_status_label", None)
         if status is not None:
@@ -2672,7 +2694,9 @@ class AnalysisTabWidget(QWidget):
         active = self._active_voxel_overlap_assignment()
         try:
             if active is not None:
-                from ..analysis.voxel_overlap import overlap_filters_from_correlation_run
+                from ..analysis.voxel_overlap import (
+                    overlap_filters_from_correlation_run,
+                )
 
                 settings = overlap_filters_from_correlation_run(active.run_metadata)
                 if file_ids is None:
@@ -2680,7 +2704,8 @@ class AnalysisTabWidget(QWidget):
             else:
                 region_filter = self._selected_cluster_region_filter()
                 selection = (
-                    region_filter.legacy_selection() if region_filter is not None
+                    region_filter.legacy_selection()
+                    if region_filter is not None
                     else self._selected_cluster_region_selection()
                 )
                 settings = {
@@ -2688,7 +2713,8 @@ class AnalysisTabWidget(QWidget):
                     "region_selection": selection,
                     "dilation_fraction": (
                         self._dilation_spin.value() / 100.0
-                        if region_filter is None and selection is not None else 0.0
+                        if region_filter is None and selection is not None
+                        else 0.0
                     ),
                     "voxel_node_filter": self._selected_voxel_node_filter(),
                     "use_corrected_pearson": self._corrected_pearson_cb.isChecked(),
@@ -2699,24 +2725,39 @@ class AnalysisTabWidget(QWidget):
         region_filter = settings["region_filter"]
         selection = settings["region_selection"]
         has_includes = bool(
-            region_filter.include_rules if region_filter is not None else selection is not None
+            region_filter.include_rules
+            if region_filter is not None
+            else selection is not None
         )
-        if not has_includes and active is None and self._selected_cluster_region_scope() == _ANALYSIS_SCOPE_WHOLE:
+        if (
+            not has_includes
+            and active is None
+            and self._selected_cluster_region_scope() == _ANALYSIS_SCOPE_WHOLE
+        ):
             self._progress_label.setText("Select at least one included region.")
             return
         if region_filter is not None and any(
             not rule.represented_region_ids
             for rule in (*region_filter.include_rules, *region_filter.exclude_rules)
         ):
-            self._progress_label.setText("Selected region(s) have no represented dataset regions.")
+            self._progress_label.setText(
+                "Selected region(s) have no represented dataset regions."
+            )
             return
-        if region_filter is None and selection is not None and not selection.represented_region_ids:
-            self._progress_label.setText("Selected region(s) have no represented dataset regions.")
+        if (
+            region_filter is None
+            and selection is not None
+            and not selection.represented_region_ids
+        ):
+            self._progress_label.setText(
+                "Selected region(s) have no represented dataset regions."
+            )
             return
         from ..workers import VoxelOverlapWorker
 
         worker = VoxelOverlapWorker(
-            self._parquet_path, self._atlas,
+            self._parquet_path,
+            self._atlas,
             file_ids=file_ids,
             minimum_neurons=int(self._overlap_min_neurons_spin.value()),
             **settings,
@@ -2724,9 +2765,15 @@ class AnalysisTabWidget(QWidget):
                 tuple(active.assignments) if active is not None else None
             ),
             correlation_run=(
-                {"assignment_id": active.assignment_id, "name": active.name,
-                 "correlation": active.run_metadata.get("extra_metadata", {}).get("correlation", {})}
-                if active is not None else None
+                {
+                    "assignment_id": active.assignment_id,
+                    "name": active.name,
+                    "correlation": active.run_metadata.get("extra_metadata", {}).get(
+                        "correlation", {}
+                    ),
+                }
+                if active is not None
+                else None
             ),
         )
         self._overlap_source = (self._atlas, self._parquet_path, scope_label)
@@ -2737,13 +2784,20 @@ class AnalysisTabWidget(QWidget):
         atlas, parquet_path, scope_label = self._overlap_source
         self._progress_bar.setVisible(False)
         if self._atlas is not atlas or self._parquet_path != parquet_path:
-            self._progress_label.setText("Discarded overlap heatmaps because their inputs changed.")
+            self._progress_label.setText(
+                "Discarded overlap heatmaps because their inputs changed."
+            )
             return
         metadata = result.metadata
         request = _HeatmapRequest(
-            selected_region_id=None, selected_region_acronym=None, region_ids=None,
-            cluster_label=None, file_ids=tuple(metadata["source_file_ids"]),
-            node_types=None, soma_radius_um=None, depth_bin_factor=1,
+            selected_region_id=None,
+            selected_region_acronym=None,
+            region_ids=None,
+            cluster_label=None,
+            file_ids=tuple(metadata["source_file_ids"]),
+            node_types=None,
+            soma_radius_um=None,
+            depth_bin_factor=1,
             depth_axis=self._current_depth_axis(),
         )
         minimum = metadata["minimum_neurons"]
@@ -2752,11 +2806,16 @@ class AnalysisTabWidget(QWidget):
             ("distinct_neuron_count", "Neuron Counts", result.neuron_counts, "viridis"),
         ):
             self._add_analysis_heatmap_layer(
-                volume, request,
+                volume,
+                request,
                 layer_name=f"Voxel Overlap {label} (≥{minimum} neurons)",
                 colormap=colormap,
                 extra_metadata={
-                    "voxel_overlap": {**metadata, "metric": metric, "scope": scope_label},
+                    "voxel_overlap": {
+                        **metadata,
+                        "metric": metric,
+                        "scope": scope_label,
+                    },
                     "heatmap_value_kind": metric,
                 },
             )
@@ -3267,7 +3326,9 @@ class AnalysisTabWidget(QWidget):
         )
         run_name = context.get("run_name")
         if not run_name:
-            raise ValueError("A clustering result needs the name submitted before the run.")
+            raise ValueError(
+                "A clustering result needs the name submitted before the run."
+            )
         run_metadata["run_name"] = run_name
         recipe = captured_worker_binding(self)
         if recipe is not None:

@@ -20,6 +20,7 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QProgressBar,
@@ -57,6 +58,7 @@ from ..flatmap_heatmap import (
     MAX_FLATMAP_Y_BINS,
 )
 from ..neuron_provenance import ProvenanceError, json_value
+from ..neuron_sets import require_set_name
 from ..provenance_workflow import (
     capture_project_worker,
     fail_project_worker,
@@ -476,6 +478,13 @@ class SearchTabWidget(QWidget):
         top_row.addWidget(self._top_n_spin)
         top_row.addStretch()
         search_layout.addLayout(top_row)
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("New set name (required):"))
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("Name the Search result before running")
+        name_row.addWidget(self.name_edit)
+        search_layout.addLayout(name_row)
+        self.name_edit.textChanged.connect(self._update_button_states)
         self._run_btn = QPushButton("Run Search")
         self._run_btn.clicked.connect(self._run_search)
         search_layout.addWidget(self._run_btn)
@@ -507,18 +516,16 @@ class SearchTabWidget(QWidget):
         self._results_table.itemSelectionChanged.connect(self._update_button_states)
         results_layout.addWidget(self._results_table)
 
-        add_row = QHBoxLayout()
         self._add_selected_btn = QPushButton("Add Selected to Data")
         self._add_selected_btn.clicked.connect(self._add_selected_results)
-        add_row.addWidget(self._add_selected_btn)
+        self._add_selected_btn.hide()
         self._add_all_btn = QPushButton("Add All Results to Data")
         self._add_all_btn.clicked.connect(self._add_all_results)
-        add_row.addWidget(self._add_all_btn)
-        results_layout.addLayout(add_row)
+        self._add_all_btn.hide()
 
         cohort_row = QHBoxLayout()
-        self._annotate_btn = QPushButton("Add & Annotate Search in Data")
-        self._annotate_btn.clicked.connect(self._annotate_search_in_data)
+        self._annotate_btn = QPushButton("Show Saved Search Set in Data")
+        self._annotate_btn.clicked.connect(self._recall_search_result)
         cohort_row.addWidget(self._annotate_btn)
         self._heatmap_btn = QPushButton("Add Search Heatmaps")
         heatmap_menu = QMenu(self._heatmap_btn)
@@ -1097,14 +1104,32 @@ class SearchTabWidget(QWidget):
         if self._db is None or self._atlas is None or self._is_busy():
             return
         try:
+            workflow = self.__dict__.get("_workflow")
+            if workflow is not None:
+                workflow.require_project(source=True)
+            name = (
+                workflow.validate_set_name(self.name_edit.text())
+                if workflow is not None
+                else require_set_name(self.name_edit.text())
+            )
             request = self._build_request()
         except ValueError as error:
             self._status_label.setText(str(error))
             return
-        workflow = self.__dict__.get("_workflow")
+        self._pending_set_name = name
         if workflow is not None:
             try:
-                self._recipe_operation_id = workflow.begin("search.run", {"name": "Voxel similarity search", "request": json_value(request), "metadata": {"scope": request.candidate_scope}})
+                from uuid import uuid4
+
+                self._recipe_operation_id = workflow.begin(
+                    "search.run",
+                    {
+                        "name": "Voxel similarity search",
+                        "request": json_value(request),
+                        "metadata": {"scope": request.candidate_scope},
+                        "population": {"set_id": uuid4().hex, "name": name},
+                    },
+                )
             except ProvenanceError as exc:
                 self._status_label.setText(str(exc))
                 return
@@ -1188,7 +1213,7 @@ class SearchTabWidget(QWidget):
             prepared_voxel_filter=preflight.prepared_voxel_filter,
         )
         try:
-            capture_project_worker(self, worker, name="Voxel similarity search")
+            capture_project_worker(self, worker, name=self._pending_set_name)
         except ProvenanceError as exc:
             self._on_error(str(exc))
             return
@@ -1202,6 +1227,14 @@ class SearchTabWidget(QWidget):
     @project_result
     def _on_search_finished(self, result) -> None:
         from ..analysis.search import SearchResultsDocument
+
+        flow = self.__dict__.get("_workflow")
+        saved = result.metadata.get("saved_set")
+        if flow and saved:
+            item = flow.saved_sets().get(saved["set_id"])
+            parameters = flow.store.data["operations"][saved["revision"]]["parameters"]
+            if flow.snapshot().get("active_set") == parameters.get("input_active_set"):
+                flow.select_saved_set(item)
 
         self._last_result = result
         frame = result.hits.copy()
@@ -1298,9 +1331,7 @@ class SearchTabWidget(QWidget):
         """Describe the result-table range used for Search heatmap colors."""
         if (
             self._result_document is not None
-            and self._result_document.metadata.get(
-                "coordinate_space", SEARCH_SPACE_CCF
-            )
+            and self._result_document.metadata.get("coordinate_space", SEARCH_SPACE_CCF)
             == SEARCH_SPACE_FLATMAP
         ):
             self._heatmap_legend.setText(
@@ -1339,6 +1370,20 @@ class SearchTabWidget(QWidget):
         self._results_table.setRowCount(0)
         self._update_heatmap_legend()
         self._update_button_states()
+
+    def _recall_search_result(self):
+        if self._result_document is None:
+            return
+        reference = self._result_document.metadata.get("saved_set")
+        flow = self.__dict__.get("_workflow")
+        if reference and flow:
+            item = flow.saved_sets().get(reference["set_id"])
+            if item:
+                flow.select_saved_set(item)
+                return
+        self._status_label.setText(
+            "This result has no saved Search set. Run a new Search to create one."
+        )
 
     def _selected_result_rows(self) -> list[int]:
         return sorted({index.row() for index in self._results_table.selectedIndexes()})
@@ -1728,7 +1773,13 @@ class SearchTabWidget(QWidget):
             if self._reference_mode_combo.currentData() == _REFERENCE_AGGREGATE
             else len(references) == 1
         )
-        self._run_btn.setEnabled(ready and reference_ready and not busy)
+        self._run_btn.setEnabled(
+            ready
+            and reference_ready
+            and bool(self.name_edit.text().strip())
+            and not busy
+        )
+        self.name_edit.setEnabled(not busy)
         self._dendrite_scan_btn.setEnabled(
             self._db is not None
             and bool(self._available_dendrite_node_types())

@@ -1348,7 +1348,7 @@ def _write_sorted_profile(
             FROM read_parquet('{_escape_path(raw_path)}')
             ORDER BY region_id, laterality, compartment, file_id
         """
-        reader = connection.execute(query).fetch_record_batch(row_group_size)
+        reader = connection.sql(query).to_arrow_reader(row_group_size)
         writer = pq.ParquetWriter(
             destination,
             schema,

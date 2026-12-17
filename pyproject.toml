@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "A napari plugin for navigating and analyzing neuronal morphologies"
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: napari",
@@ -17,21 +17,24 @@ classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
 dependencies = [
     "napari[pyqt6]>=0.9,<0.10",
     "numpy>=1.24",
     "matplotlib",
-    "brainglobe-atlasapi>=2.0",
+    # BrainGlobe 3 uses a different atlas format from our TIFF archive cache.
+    "brainglobe-atlasapi>=2.0,<3",
     "truststore>=0.10.5,<0.11",
     "pyarrow>=14.0",
     "duckdb>=0.9",
     "pandas>=2.0",
     "xlsxwriter>=3.2",
     "qtpy>=2.0",
+    "PyQt6>=6.12,<6.13",
+    "PyQt6-WebEngine>=6.12,<6.13",
+    "pyvis>=0.3.2,<0.4",
     "pyqtgraph>=0.13",
     "pynrrd>=1.0",
     "scikit-learn>=1.2",
@@ -54,6 +57,9 @@ write_to = "src/napari_neuron_navigator/_version.py"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+napari_neuron_navigator = ["templates/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

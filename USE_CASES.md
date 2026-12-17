@@ -60,7 +60,7 @@ Unless a use case says otherwise:
 | [UC-024](#uc-024-report-cohort-neurite-coverage-by-anatomical-region) | Report regional cohort coverage and tag neurons from selected report regions | Not run |
 | [UC-025](#uc-025-cluster-mos-neurons-by-regional-neurite-profiles) | Cluster regional neurite profiles and inspect MOs cohorts with post hoc annotation overlays | Not run |
 | [UC-026](#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns) | Search single/multiple Tags, delete Tags, and color annotated neurons while retaining the cohort | Not run |
-| [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, recall and rebuild them, and compare spatial regions | Not run |
+| [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, subtract sets to find unique members, recall and rebuild them, and compare spatial regions | Not run |
 | [UC-033](#uc-033-display-atlas-references-while-editing-masks) | Display an atlas background, selected region segmentation, and meshes in the Mask Editor | Not run |
 | [UC-034](#uc-034-view-voxel-overlap-and-convert-it-to-masks) | View total node counts and distinct neuron coverage in shared atlas voxels, then threshold either heatmap into a mask | Not run |
 
@@ -901,131 +901,52 @@ axes without asserting physical units or anatomical direction.
 
 **Capability**
 
-The user can visually inspect the terminal Allen regions assigned to each of
-the six Isocortex layer groups and query neurons using exactly those displayed
-`region_id` values. The synthetic hierarchy is computed from the currently
-loaded atlas and remains independent of the ordinary atlas-region selection
-while retaining the same Allen identities. While Custom Regions is active, its
-checked terminal regions can drive Reference-tab previews and flatmap labels,
-surfaces, and outlines.
+Select custom cortical regions for anatomical display in Reference and use
+their exact numeric IDs independently in Query. Each completed query saves a set.
 
 **Prerequisites**
 
-- Load an Allen mouse atlas in **Data** > **Atlas**. For the count comparison,
-  use `allen_mouse_25um`.
-- Load a neuron Parquet annotated against that atlas. It must contain
-  `file_id`, `type`, and `region_id`; include neurons from several Isocortex
-  layers and at least one non-Isocortex region.
-- Put a strict subset of the Parquet's neurons in **Selected Neurons** so the
-  two search scopes can be distinguished.
-- Complete UC-004 and keep its compatible version-3 Parquet and flatmap region
-  cache so cached labels, surfaces, and outlines can be exercised.
-- From the repository root, optionally run
-  `pixi run python scripts/audit_allen_isocortex_layers.py` to print the
-  independently inspectable region list and counts for `allen_mouse_25um`.
+- Create a project; load `isocortex_total_right_brainglobe_flatmap.parquet`
+  and matching `allen_mouse_25um` v1.2. Record their paths and identities.
+- Record two terminal custom IDs and independently expected source memberships.
+- For flatmap overlays, prepare the compatible cache from UC-004.
 
 **Steps and expected results**
 
-1. **Action:** Open **Regions** and inspect **Query source**.
-   **Expected:** The menu is ordered **Atlas Regions**, **Custom Regions**,
-   **Mask Layer**. Existing Atlas and Mask pages remain available.
-2. **Action:** Select **Custom Regions** with **Search scope** set to
-   **Whole Parquet**, then expand **Isocortex Layers**.
-   **Expected:** The root starts expanded and the six initially collapsed
-   groups appear in the order `L1`, `L2/3`, `L4`, `L5`, `L6a`, `L6b`.
-   Root and group labels show terminal-region counts. Each leaf shows its full
-   atlas name, acronym, and numeric ID and is alphabetized within its layer.
-   For `allen_mouse_25um`, the displayed lists and counts match
-   `scripts/audit_allen_isocortex_layers.py`; no parent or unrelated region is
-   present.
-3. **Action:** Check one layer group, uncheck one leaf beneath it, and then
-   check that leaf again.
-   **Expected:** Checking the group selects all and only its displayed terminal
-   leaves. Unchecking a leaf makes the group and root partially checked;
-   restoring it makes the layer fully checked. **Selected: N terminal
-   regions** always reports the exact number of selected leaves.
-4. **Action:** Clear the selection. Search in turn by part of a full name, an
-   acronym, and a numeric region ID, then select one matching leaf and leaves
-   from a second layer.
-   **Expected:** Search retains matching leaves and their ancestors. **Clear**
-   restores the full hierarchy. **Clear Selection** removes all checks.
-   Selecting across layers yields a sorted, deduplicated set of the visible
-   terminal IDs.
-5. **Action:** Choose desired **Node types**, click **Find Neurons in Selected
-   Custom Regions**, and compare the results with an exact `region_id` query of
-   the Parquet.
-   **Expected:** The **Selected Neurons** table contains precisely the matching
-   neurons. The status reports the selected terminal-region count and node
-   membership. No unlisted descendant or parent region contributes matches,
-   and non-Isocortex rows do not match.
-6. **Action:** Change **Search scope** to **Current Table**, make a different
-   custom selection, and query. Switch back to **Whole Parquet**.
-   **Expected:** Current Table querying is restricted to the exact file IDs
-   already in the table and preserves nonmatching existing rows. The two
-   scopes retain separate custom selections, and returning to Whole Parquet
-   restores its selection.
-7. **Action:** Keep **Custom Regions** active, select a full layer and a
-   partial second layer, then enable **Show selected region meshes** and
-   **Show selected region segmentation** in **Reference**.
-   **Expected:** Napari switches to 3D for meshes and creates at most one
-   `Region: Custom <layer>` Surface per selected canonical layer. Each
-   terminal mesh retains its Allen color. `Region Segmentation` contains
-   exactly the checked terminal IDs with no unlisted descendants. Changing
-   Custom checks or Search scope refreshes both visible previews, and their
-   opacity controls continue to apply.
-8. **Action:** Switch **Query source** between **Atlas Regions** and
-   **Custom Regions** while both Reference controls remain enabled.
-   **Expected:** The existing preview layers are replaced using the active
-   source and scope. Both selectors retain their own selections.
-9. **Action:** Keep **Custom Regions** active, select two terminal leaves, open
-   **Flatmap**, choose **Precomputed Parquet + Cache**, activate the compatible
-   profile, set **Render** to **3D Heatmap**, and click **Show Region Labels**,
-   **Show Region Surfaces**, and **Show Region Outlines**.
-   **Expected:** **Flatmap Region Labels** contains exactly the checked
-   terminal IDs. One atlas-colored surface and one outline layer are created
-   per selected terminal region, with its acronym and numeric ID in the layer
-   name. No unchecked descendant, synthetic layer union, or Atlas Regions
-   selection contributes. Viewing reads cache arrays and the atlas structure
-   catalog without loading NRRDs, `atlas.annotation`, or BrainGlobe meshes.
-10. **Action:** Change the Custom Regions selection and click each **Show**
-    action again; then switch between **Whole Parquet** and **Current Table**
-    and repeat with the different retained selection.
-    **Expected:** The existing Labels layer is updated instead of duplicated.
-    Each geometry family is replaced with one layer per terminal ID from the
-    active scope. Selection changes do not rebuild flatmap layers until the
-    corresponding **Show** action is clicked.
-11. **Action:** Set **Render** to **Allen Layer Heatmap**, choose **2D stack**,
-    select the applicable layers, click **Show Region Labels**, then project
-    neurons and move the first-axis slider.
-    Repeat after switching between shaped and square styles.
-    **Expected:** The selected custom terminal regions appear only on their
-    corresponding `L1`, `L2/3`, `L4`, `L5`, `L6a`, or `L6b` planes. The
-    labels and heatmap remain synchronized and aligned on each style's grid,
-    and the canvas plane line names the Allen layer under the slider.
-    Cached surfaces and outlines remain disabled because they are depth-based.
-12. **Action:** Switch **Query source** to **Atlas Regions**, show its
-    overlays, then switch to **Mask Layer** and try the same actions.
-    **Expected:** Atlas actions retain include-child labels and parent-union
-    geometry. Mask selections never fall back to a retained Atlas selection
-    and instead report that flatmap atlas overlays require Atlas or Custom
-    Regions.
-13. **Action:** Exercise the error cases: query or render with no custom leaf
-    selected; use an empty Current Table; load a Parquet without `region_id`;
-    load an atlas whose structure catalog cannot produce all six Isocortex
-    layers; and select a valid terminal region with no occupancy or geometry
-    in the active cache.
-    **Expected:** Each case reports an actionable message and does not perform
-    a misleading query. An incompatible or missing atlas leaves the Custom
-    Regions page in an explanatory empty state and does not open or download a
-    second atlas. A valid query selection with no matching neurons reports zero
-    results without error. A valid render selection with no cached data clears
-    the stale overlay family and reports that nothing was represented.
+1. **Action:** Open **Reference → Reference Region Selection**, choose **Custom
+   Regions**, and search by name/acronym. Expand one cortical layer.
+   **Expected:** Matching leaves and their ancestors remain visible. Terminal
+   selections retain original numeric atlas IDs rather than synthetic unions.
+2. **Action:** Select two leaves and enable Reference segmentation or meshes.
+   **Expected:** Segmentation uses those terminal IDs; meshes show directly
+   selected top-level parents. Query editing does not change the selection.
+3. **Action:** In **Query**, **Add rule → Atlas region**, click
+   **Use Reference Selection**, and choose **Soma** node types and **Parquet
+   superset** scope. Fill **New set name (required)** and click **Run Query /
+   Create Set — Keep Current Annotations**. Use a fresh name for later runs.
+   **Expected:** Exact custom IDs are captured without descendant expansion.
+   A new saved set contains the independently expected distinct file IDs.
+4. **Action:** Edit using **Choose Regions… → Custom Regions**, then run with
+   **Selected set** scope. Reopen the picker, change selections, and click
+   **Cancel**. Try zero matches and **Cancel Query**.
+   **Expected:** The picker opens on **Custom Regions** with the rule's exact
+   terminal IDs selected. Cancelling the picker preserves the rule. Each query
+   success, including zero matches, saves a child. Its parent remains available.
+   Query cancellation changes no sets or annotations.
+5. **Action:** Use **Show Regions in Reference**, save/reopen, then switch
+   between two installed atlases and return to the original atlas.
+   **Expected:** Only explicit copying changes Reference. Per-atlas selections
+   and descendant options are restored independently of query drafts.
+6. **Action:** Try an unavailable custom hierarchy or a source without numeric
+   region annotations.
+   **Expected:** Actionable feedback preserves existing sets and Data selection.
 
 **Manual verification**
 
 - Status: Not run
-- Last verified: Never
-- Notes: None
+- Last verified: Never for the revised workflow
+- Updated: 2026-12-17
+- Notes: Automated membership/Qt checks do not establish overlay alignment.
 
 ### UC-007: Refine and Save Multiple Cluster Assignments
 
@@ -1039,7 +960,7 @@ another run preserves the existing Data query. Columns are chosen individually.
 **Prerequisites**
 
 - Load `isocortex_total_right_brainglobe_flatmap.parquet` and a compatible atlas.
-  Record the actual source path, atlas name/resolution, and Data cohort.
+  Create a saved cohort through Query and record its set ID/revision, source path, and atlas name/resolution.
 - Choose a repeatable cohort of at least six distinct `file_id` values with
   valid somas, including at least two neurons for each intended refinement.
 - For flatmap checks, use version-3 bilateral flatmap/depth coordinates.
@@ -1048,7 +969,7 @@ another run preserves the existing Data query. Columns are chosen individually.
 **Steps and expected results**
 
 1. **Action:** In **Analysis → Clustering**, choose **Soma Location**,
-   **CCFv3 Coordinates**, **Input neurons: Current Table**, and at least two
+   **CCFv3 Coordinates**, **Input neurons: All Set Members**, and at least two
    requested clusters. Leave **Clustering name** empty, then enter spaces.
    **Expected:** **Run Clustering** remains disabled for blank input and no
    computation starts. Existing assignments remain unchanged.
@@ -1067,7 +988,7 @@ another run preserves the existing Data query. Columns are chosen individually.
 4. **Action:** Select one cluster's value and select all displayed rows with
    Ctrl+A or Cmd+A. Return to Analysis, choose **Voxel Correlation** and
    **Input neurons: Selected Rows**, enter `Voxel refinement`, and run.
-   **Expected:** Only the selected `file_id` values enter the refinement.
+   **Expected:** Only the selected `file_id` values enter the refinement. The assignment records the input set/revision and exact included IDs. With a preview and All Set Members scope, explicitly choose the full parent or commit displayed matches as a child first.
    **Voxel refinement** is a new, initially visible sparse column. The parent
    assignment, its selected cohort, and run parameters remain recorded. The
    Data query still refers to **Soma comparison**.
@@ -1103,7 +1024,7 @@ another run preserves the existing Data query. Columns are chosen individually.
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-02
+- Updated: 2026-12-16
 - Notes: Automated query, column, naming, sparse-assignment, and persistence
   checks do not establish that this complete workflow passed in napari.
 
@@ -1240,10 +1161,10 @@ settings.
    unrelated nonempty folder and an unwritable destination.
    **Expected:** Only a writable dedicated destination starts a project. Its path
    and save status are visible. Existing unrelated files are preserved.
-3. **Action:** Use **SWC Parquet Data → Load...**, query a region, edit a tag and
+3. **Action:** Use **SWC Parquet Data → Load...**, create a set through Query, edit a tag and
    note, and create a named clustering. Open **View Provenance**.
    **Expected:** The source reference, exact region query and subsequent operations
-   appear in order. Completed changes report **Saved** without a separate save
+   appear in order. The **Set Lineage** tab shows population branches and dependencies without a Parquet scan. Completed changes report **Saved** without a separate save
    action. The project folder contains no copied neuron Parquet.
 4. **Action:** Select two neurons and use **Add Heatmap → Single Heatmap**.
    Create **Individual Heatmaps** as well. Rename one layer, change its opacity,
@@ -1257,10 +1178,7 @@ settings.
    **Saved** keeps it removed after reopening. No overwrite dialog is needed.
    If the recorded atlas is unavailable, the project opens with a visible layer
    recovery message; load the original atlas and click **Rebuild Layers**.
-   An older project with only native Greek-named heatmaps in the table can recover
-   those layers from its recorded members; a message identifies recovery using
-   default node-count/display settings. Unknown filtered/derived layers without
-   saved data or recipes are reported instead of being guessed.
+   Older project formats are rejected explicitly; this is a breaking change.
 5. **Action:** Use **Save Project As...** and the second empty folder.
    **Expected:** A project copy is created with its external source reference.
    The original project remains active. Nonempty copy destinations are rejected.
@@ -1279,7 +1197,7 @@ settings.
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-04
+- Updated: 2026-12-16
 - Notes: Automated tests exercise startup, storage, recovery and recall, including
   actual layer rebuilding, automatic saving, display settings, removal, missing
   atlas recovery, legacy table-only recovery and duplicate displayed neuron IDs.
@@ -1430,8 +1348,7 @@ away before the test would leave their parents looking childless.
 15. **Action:** Switch back to **Neurons lacking termini**, click **Select in
     Table**, then click **Remove Selected From Table** in **Selected Neurons**.
     **Expected:** `212064_001.swc` leaves the table, the table summary updates,
-    and a clustering run started from the **Analysis** tab with **Current Table**
-    scope no longer includes it.
+    and a new saved child set records the exact removal. Its parent remains available. Clustering from **Analysis** with **All Set Members** uses the child membership and excludes it.
 16. **Action:** With the table still populated, set **Neurons:** to **Selected
     Rows**, select only a subset of rows, click **Find Termini**, then use
     **Select in Table** on either group.
@@ -1439,7 +1356,7 @@ away before the test would leave their parents looking childless.
     status line additionally reports how many table rows were outside the
     analyzed scope, suggesting a re-run to cover them. Rows the run never
     examined are never selected on a guess.
-17. **Action:** Clear the neuron table, leave **Neurons:** on **Current Table**,
+17. **Action:** Select a saved zero-match Query result, leave **Neurons:** on **Current Table**,
     and click **Find Termini**.
     **Expected:** No worker starts and no layer is added. The status line reports
     that the current table is empty and suggests switching to **Whole Parquet**
@@ -1820,7 +1737,7 @@ there, and it already exists.
 **Capability**
 
 In the two depth-free renders (**2D Heatmap**, **2D Vector**) the user can draw
-the regions selected in **Regions** directly onto the flat map, either as a
+the regions selected in **Reference** directly onto the flat map, either as a
 filled atlas-colored label image or as region outlines. Both are derived at read
 time from an existing flatmap region cache, without rebuilding it and without
 loading NRRDs, `atlas.annotation`, or BrainGlobe meshes. Before this, a 2D flat
@@ -1863,7 +1780,7 @@ descendant ID in each pixel.
    Region Surfaces** and the **Atlas** combo are disabled. Hovering **Show Region
    Surfaces** explains that cached surfaces are 3D voxel shells and points to
    **Show Region Labels**.
-2. **Action:** In **Regions**, set **Query source** to **Atlas Regions**, enable
+2. **Action:** In **Reference**, set **Reference Region Selection** to **Atlas Regions**, enable
    **Include child regions**, check only `Isocortex`, and click **Show Region
    Labels**.
    **Expected:** A layer named **Flatmap Region Labels 2D** draws the Isocortex
@@ -1895,7 +1812,7 @@ descendant ID in each pixel.
    **Expected:** napari's status bar reports the winning descendant/source ID
    stored in that pixel, such as `MOp5`, rather than rewriting every pixel to
    the directly selected parent ID (`985` or `322`).
-7. **Action:** Switch **Query source** to **Custom Regions**, check two terminal
+7. **Action:** Switch **Reference Region Selection** to **Custom Regions**, check two terminal
    layer regions, and click **Show Region Outlines**.
    **Expected:** One acronym/ID-named, atlas-colored outline layer appears per
    checked terminal region. No structure catalog beyond the loaded atlas is
@@ -1920,7 +1837,7 @@ descendant ID in each pixel.
     Region Labels**.
     **Expected:** The action reports that the selection has no occupancy in the
     active flatmap cache. No empty layer is left behind.
-12. **Action:** Set **Query source** to **Mask Layer** and click **Show Region
+12. **Action:** Set **Reference Region Selection** to **Mask Layer** and click **Show Region
     Labels**.
     **Expected:** The existing actionable error naming **Atlas Regions** and
     **Custom Regions**; no layer is added.
@@ -1998,7 +1915,7 @@ visible at a given 2D pixel; the 3D layer continues to preserve depth planes.
 
 **Steps and expected results**
 
-1. **Action:** Load the atlas and Parquet, open **Regions**, set **Query source**
+1. **Action:** Load the atlas and Parquet, open **Reference**, set **Reference Region Selection**
    to **Atlas Regions**, select `MOp` and `SSp`, then expand **Region
    Appearance** at the bottom of the tab.
    **Expected:** The query buttons and status text remain above the collapsed
@@ -2421,7 +2338,7 @@ is always evaluated from CCFv3 node coordinates.
 - For Flat map + Depth checks, use a version-3 Parquet with valid bilateral
   flatmap and depth columns. Include one morphology node that has valid CCFv3
   coordinates but an invalid flatmap projection.
-- Populate **Selected Neurons** and select at least two rows so **Current Table**
+- Create a saved set through Query, then select it in **Selected Neurons** and select at least two rows so **All Set Members**
   and **Selected Rows** can be tested independently.
 
 **Steps and expected results**
@@ -2429,7 +2346,7 @@ is always evaluated from CCFv3 node coordinates.
 1. **Action:** Open **Analysis** > **Clustering**, expand **Region Filters**,
    and inspect the **Include** and **Exclude** tabs for each **Input neurons**
    scope.
-   **Expected:** Whole Parquet, Current Table, and Selected Rows each retain
+   **Expected:** All Set Members and Selected Rows each retain
    their own rules. Both tabs show a default dilation of `0%`. Include rows have
    **Region** and **Dilation %**; Exclude rows also have **Soma node types** and
    **Minimum nodes**.
@@ -2489,13 +2406,12 @@ is always evaluated from CCFv3 node coordinates.
    values remain independent because counting uses `file_id`.
    Nodes in the upper half of an outermost excluded voxel must still count.
    At zero dilation, an immediately adjacent unmasked voxel must not count.
-8. **Action:** For **Current Table** and **Selected Rows**, clear Include rules,
+8. **Action:** For **All Set Members** and **Selected Rows**, clear Include rules,
    keep at least one Exclude rule, and run both clustering methods. Then try the
-   same exclusion-only setup with **Whole Parquet**.
-   **Expected:** Current Table and Selected Rows analyze all eligible scoped
+   same exclusion-only setup with an all-neurons saved set created by running a cleared Query root.
+   **Expected:** All Set Members and Selected Rows analyze all eligible scoped
    rows except excluded matches; finite CCFv3 nodes outside the atlas remain
-   eligible. Whole Parquet refuses to start until at least one Include rule is
-   selected.
+   eligible. An all-neurons saved set is an explicit population; clustering does not silently expand beyond set membership.
 9. **Action:** Repeat the voxel and soma checks in **Flat map + Depth**.
    **Expected:** CCFv3 masks determine anatomical eligibility before retained
    nodes or somas are clustered in flatmap/depth space. For Soma Location, a
@@ -2520,7 +2436,7 @@ is always evaluated from CCFv3 node coordinates.
     `isocortex_total_right_brainglobe_flatmap.parquet`, the cached
     `allen_mouse_25um` v1.2 atlas, and the 1,898 distinct `file_id` values whose
     soma (`type = 1`) has `region_id` in MOs or its descendants
-    (`993, 656, 962, 767, 1021, 1085`). Populate **Current Table** with that cohort.
+    (`993, 656, 962, 767, 1021, 1085`). Populate **All Set Members** with that cohort.
     Select **Voxel Correlation**, **CCFv3 Coordinates**, Ward linkage, and five
     clusters. Leave Include empty, exclude **MOs** at `0%`, and leave additional
     voxel node filters disabled.
@@ -2734,10 +2650,7 @@ dendrite-label coverage, and CCFv3 soma-distance filters as Analysis. In
 cortical depth or collapse it to compare flatmap X/Y footprints only, and
 include or omit the depth `-1` plane. Search can evaluate the **Whole
 Parquet**, **Current Table**, or **Selected Rows** candidate scope without
-narrowing the reference catalog. Results can be appended to **Data** >
-**Selected Neurons** without replacing existing rows, or the complete
-reference-and-result cohort can be added and annotated with its role, rank,
-scope, coordinate space, flatmap grid, and filter terms.
+narrowing the reference catalog. Every completed Search automatically saves references and all ranked hits as a new set. References receive per-run reference tags; hits receive per-run rank tags. Earlier run tags and unrelated annotations remain. Candidate scope and numerical filters are retained in its recipe.
 
 Version-2 Search CSVs include every reference as a rank-zero row and retain the
 completed-run context needed to reproduce annotations and filtered heatmaps.
@@ -2772,7 +2685,7 @@ of dendritic projections mislabeled as type `2` has not been quantified.
   include at least two descendants of a parent that is not directly represented
   (for example, `FRP1`/`68` and `FRP2/3`/`667` under `FRP`/`184`). Record the
   parent and descendant IDs used if choosing a different branch.
-- For the Label-sorting check, include at least 12 usable non-reference
+- For the rank-tag sorting check, include at least 12 usable non-reference
   candidates so the Search results contain both single- and double-digit ranks.
 - Include two neurons that share the same display `neuron_id` across different
   subjects so identity handling can be verified by `file_id`.
@@ -2800,7 +2713,9 @@ of dendritic projections mislabeled as type `2` has not been quantified.
    afterward does not silently replace that captured reference.
 3. **Action:** Set **Input neurons** to **Whole Parquet**, leave Region Filters
    and Voxel Node Filters empty, set **Top results** lower than the available
-   candidate count, and click **Run Search**.
+   candidate count, enter `Whole-source similarity` in **New set name
+   (required)**, and click **Run Search**. Enter a fresh name before each later
+   search; a blank or reused name blocks generation before preflight.
    **Expected:** Search runs in the background and returns at most the requested
    number of non-reference neurons. Rows are ordered by ascending **Pearson
    distance (1 - r)**, with `file_id` breaking ties. The results table defaults
@@ -2818,7 +2733,7 @@ of dendritic projections mislabeled as type `2` has not been quantified.
    actionable message. Changing scope clears only an active dendrite-label
    cohort restriction and asks for a new scan.
 5. **Action:** Populate the Data table with the same candidate cohort, run
-   Analysis voxel-correlation clustering with an explicit **Clustering name**, **Current Table** and matching
+   Analysis voxel-correlation clustering with an explicit **Clustering name**, **All Set Members** and matching
    filters and **Nonoverlapping neurons use zero cross-product; zero-variance
    neurons excluded** checked in both tabs, and compare the reference neuron's
    exported distance row with Search.
@@ -2896,24 +2811,15 @@ of dendritic projections mislabeled as type `2` has not been quantified.
    filtered counts per voxel into one aggregate vector, omits all reference
    members from the result list, and returns one distance per candidate. Later
    Data-table selection changes do not affect the completed result.
-11. **Action:** Select several result rows and click **Add Selected to Data**.
-   Then click **Add All Results to Data**.
-   **Expected:** New `file_id` rows are appended in ranked order without
-   rendering them automatically. Existing rows are not duplicated or reset;
-   their colors, visibility, tags, notes, cluster assignments, scene state,
-   and heatmap state remain intact. The status distinguishes added from
-   already-present neurons.
-12. **Action:** Run a search with at least 12 hits and click
-    **Add & Annotate Search in Data**. Use **Columns** to reveal Tags and Notes.
-    Edit a non-Search tag or note, sort by Tags, and repeat the action.
-    **Expected:** Available references are appended first with tag
-    `Search role: reference`. Hits gain tag `Search role: result` and rank tags
-    `Search rank: 1`, `Search rank: 2`,
-    and so on. Scope and filter tags accompany the rank. Repeating replaces
-    older `Search ` tags without duplicates and preserves unrelated tags,
-    notes, colors, visibility, assignments, and scene state. Sorting does not
-    detach metadata from the matching `file_id`. There is no Label annotation
-    column or preset table view.
+11. **Action:** Complete Search and inspect Data and Sets without any append action.
+    **Expected:** A new saved set contains every reference and hit. References
+    have `Search <run identity>: reference`; hits have per-run `rank N` tags.
+    Publication of membership and annotations is automatic and atomic.
+12. **Action:** Repeat with other references/ranks; **Show Saved Search Set in
+    Data**, then union/intersect it with another set or manually add neurons.
+    **Expected:** Runs have distinct set/tag identities. Previous tags, notes,
+    and clustering remain. Append actions are absent. Failed/cancelled Search
+    publishes no partial population or annotations.
 13. **Action:** With a CCFv3 result active, select several Search result rows
     and choose **Add Search
     Heatmaps** > **Scored Voxels** > **Selected Results + Reference**. Then
@@ -3004,144 +2910,94 @@ of dendritic projections mislabeled as type `2` has not been quantified.
 
 **Capability**
 
-The user can build a validated regional-profile sidecar for the loaded neuron
-Parquet and use it to find neurons with nested Boolean combinations of soma
-location, non-soma neurite intersection, cable length, node count, termini,
-and soma-relative laterality. The structured builder keeps this workflow in
-the existing **Regions** tab. **Result action** can replace Data with matches,
-add a tag to matching current-table neurons, or set their Label while retaining
-the table cohort. Annotation actions always use **Current Table**, keyed by
-`file_id`; nonmatching neurons retain their metadata.
+One **Query** builder combines atlas/custom regions, regional-profile
+measurements, masks, metadata, saved sets, and named clustering using nested
+AND/OR/NOT. Every successful run saves a new set before display. Run Query
+keeps current neuron annotations; historical regeneration is a separate action.
 
 **Prerequisites**
 
-- Load an Allen mouse atlas that matches the CCFv3 coordinates and
-  `region_id` annotations in the neuron Parquet.
-- Use a neuron Parquet with valid `file_id`, `node_id`, `parent_id`, `type`,
-  `x`, `y`, `z`, and `region_id` columns.
-- Include neurons whose somas occupy MOp5 or MOs5 and whose non-soma neurites
-  intersect contralateral CP or ipsilateral pons so both example queries have
-  an independently known result.
-- To test **Current Table**, first populate **Data** > **Selected Neurons**
-  with a mixture of matching and non-matching `file_id` values.
+- Create a project; load `isocortex_total_right_brainglobe_flatmap.parquet`
+  and matching `allen_mouse_25um` v1.2. Record paths/source and atlas identities.
+- Record independent memberships for MOs5 somas (ID `767`) and TH projections
+  (ID `549`, descendants included), plus a native-grid mask from UC-028.
+- Give controlled file IDs a unique `query-check` tag. For optional cluster/set
+  criteria, record the assignment and set IDs from UC-007/027.
+- Type 2 means axon-typed; source annotation defects have an unquantified extent.
+  Compartment types alone do not establish a biological conclusion.
 
 **Steps and expected results**
 
-1. **Action:** In **Regions**, set **Query source** to **Compound Region
-   Query** before loading a Parquet or atlas.
-   **Expected:** The structured editor explains that it uses Soma versus
-   Projection (all non-soma neurites). The raw **Node types** control is hidden,
-   and the profile status explains which prerequisite is missing.
-2. **Action:** Load the prerequisite Parquet and atlas, then return to
-   **Compound Region Query**.
-   **Expected:** The editor offers **Build Regional Profile**. If the default
-   sidecar already exists, the status names it and explains that compatibility
-   will be validated before execution.
-3. **Action:** Click **Build Regional Profile**, observe its progress, and test
-   **Cancel Build** once before completing a subsequent build.
-   **Expected:** Construction runs without blocking napari, progress describes
-   the active phase, and cancellation stops at a safe checkpoint without
-   replacing an older valid sidecar. A completed build reports neuron count,
-   sparse row count, and elapsed time.
-4. **Action:** In the first condition, choose **Soma** > **In region**, click
-   **Edit Regions...**, select MOp5 and MOs5, and confirm the picker.
-   **Expected:** One shared hierarchy picker opens and restores the clause's
-   exact direct region selection when reopened. The canonical query updates to
-   show the two soma regions.
-5. **Action:** Click **Add**, set the new condition to **Projection (all
-   non-soma neurites)** > **Intersects**, **Contralateral**, and select CP with
-   descendants. Keep **Combine with** set to **AND**.
-   **Expected:** Only controls applicable to the selected subject and condition
-   are visible. The canonical query reads as a motor-soma condition AND a
-   contralateral CP neurite-intersection condition. The active clause drives
-   the existing mesh or segmentation preview when that preview is enabled.
-6. **Action:** Use **Duplicate**, **Group**, **Add Group**, **NOT group**, and
-   **Remove** to create and then simplify a nested AND/OR expression.
-   **Expected:** Every clause retains its own region selection. Nested groups
-   and negation are reflected immediately in the canonical structured query,
-   and removing or duplicating one clause does not alter another clause's
-   regions.
-7. **Action:** In **Custom Regions**, select one or more terminal custom
-   regions. Return to **Compound Region Query**, activate a condition, and
-   click **Use Custom Selection**.
-   **Expected:** The selected terminal numeric atlas IDs are copied into that
-   condition as direct regions. They are not inferred from display acronyms and
-   do not change another condition.
-8. **Action:** Keep **Result action** at **Replace table with matches**. Set
-   **Search scope** to **Whole Parquet**, click **Run Compound
-   Region Query** for the two-clause contralateral CP query, and exercise
-   **Cancel Query** once before completing a subsequent run.
-   **Expected:** The sidecar is validated against the source and atlas before
-   evaluation. The query runs in the background; cancellation interrupts it
-   without changing Data. A completed run replaces the Data-table query result
-   and reports matched neurons, scope, canonical query, profile identity,
-   atlas, unavailable catalog IDs, and runtime. Results are unique by `file_id`
-   even when display `neuron_id` values repeat.
-9. **Action:** Repopulate Data, set **Search scope** to **Current Table**, and
-   run the same query. Then clear Data and try again.
-   **Expected:** The populated run restricts and retains only matching current
-   `file_id` rows while preserving their existing table state. An empty table
-   produces an actionable message and does not start work or alter Data.
-10. **Action:** Change the second clause to **Ipsilateral** pons and rerun. Then
-    switch atlases or replace the source Parquet with one incompatible with the
-    sidecar and try again.
-    **Expected:** The motivating ipsilateral pons query returns its known
-    fixture membership. Atlas changes refresh valid clause labels and clear
-    clause selections containing unavailable numeric IDs. A missing, stale, or
-    incompatible profile blocks the query without altering Data and directs
-    the user to **Build Regional Profile**.
-11. **Action:** Switch **Query source** back to **Atlas Regions**, **Custom
-    Regions**, and **Mask Layer**, and repeat one existing simple query in each
-    mode.
-    **Expected:** Existing selectors, the raw **Node types** control, mask
-    behavior, scope behavior, previews, and Data-table results retain their
-    prior semantics. In a new widget session, **Node types** defaults to
-    **Soma**; other node types and **All node types** remain selectable.
-12. **Action:** To tag an existing cohort, load
-    `isocortex_total_right_brainglobe_flatmap.parquet`, its matching regional
-    profile, and `allen_mouse_25um` v1.2. Use **Atlas Regions**, **Whole Parquet**,
-    **Soma**, and MOs5 (**Secondary motor area, layer 5**, ID `767`) to populate
-    Data. Record its file IDs and row count. Add existing Tags to
-    matching and nonmatching neurons and select a row for preservation checks.
-    **Expected:** Data contains the MOs5 soma cohort from the simple query.
-13. **Action:** Switch to **Compound Region Query**. Set a condition to
-    **Projection (all non-soma neurites)** > **Termini**, **Either**, **>**, `0`.
-    In **Edit Regions...**, choose TH (**Thalamus**, ID `549`) with **Include
-    child regions**. Set **Result action** to **Add tag to matches in current
-    table**, enter `TH termini` in **Annotation text**, and click **Tag Matches
-    in Current Table**. Inspect Data, then repeat the same action.
-    **Expected:** Search scope automatically becomes **Current Table** and is
-    locked for annotation. All original rows stay in Data, including nonmatches.
-    Matches gain `TH termini` once; their existing Tags remain.
-    Nonmatches, row selection, colors, visibility, groups, notes, and scene
-    membership are retained. The Tags column is revealed additively;
-    other choices in **Columns** are retained. The status reports matched and
-    retained cohort counts. Save/reopen the project to check tag persistence.
-14. **Action:** Retain **Add tag to matches in current table** and try a
-    query with no matches, blank annotation text, an empty table, cancellation,
-    and a membership change during a running query.
-    **Expected:** No matches leave the table unchanged. Blank text and empty
-    cohorts do not launch a query. Cancelled/stale results change no rows.
-    Action, text, and input IDs are captured before work starts. Choosing
-    **Replace table with matches** restores scope selection. Label is not a
-    result action.
+1. **Action:** Open Query before loading a source, then load the prerequisites.
+   **Expected:** Feedback names missing inputs. A cleared root explicitly means
+   all neurons in scope; an unfinished new rule blocks execution.
+2. **Action:** **Add rule → Atlas region → Choose Regions… → Atlas Regions**;
+   choose MOs5 and **Include child regions**, then confirm. Choose **Soma** and
+   **Parquet superset**. Enter
+   `MOs5 first run` in **New set name (required)** and click **Run Query / Create
+   Set — Keep Current Annotations**. Repeat with `MOs5 second run`; use a fresh
+   name before every later query in this workflow, including mask conditions.
+   **Expected:** Blank names and existing names block execution. Each success
+   saves a distinct set with its entered name. Data identifies its selected set.
+   Membership is unique by
+   file ID despite repeated display neuron IDs. Type exclusions are reported.
+   The condition and query summary show `MOs5 + descendants`, using the
+   selected acronym without listing numeric IDs or individual child regions.
+   Turning off **Include child regions** removes the suffix. Saved-set query
+   text and lineage details retain this compact form after reopening.
+3. **Action:** Click **Build Regional Profile**, cancel once with **Cancel
+   Profile Build**, then complete a build.
+   **Expected:** Visible progress remains responsive; cancellation preserves an
+   earlier valid sidecar. Completion reports counts/time. Missing or incompatible
+   profiles block profile conditions before publication.
+4. **Action:** Add an **Advanced region query** rule: **Projection (all non-soma
+   neurites)**, **Termini**, **> 0**, **Either**, TH with descendants through
+   **Choose Regions…**. Keep **All rules (AND)**.
+   **Expected:** Applicable controls and a readable expression describe both
+   criteria, with `TH + descendants` for the TH selection. Different nodes of
+   one neuron can satisfy different clauses.
+   Switching to **Advanced region query** from another condition kind opens a
+   complete editor without an exception. An unfinished region selection keeps
+   Run Query disabled and leaves saved sets and Data membership unchanged.
+   Both region query types offer **Atlas Regions** and **Custom Regions** tabs
+   in **Choose Regions…**. Confirming uses the active tab's selection. Custom
+   selections use exact terminal IDs without descendant expansion; reopening
+   restores their tab and IDs. Cancelling preserves the rule and Reference.
+5. **Action:** Add a group using **Any rule (OR)** with **Mask membership** and
+   a **Neuron Annotations** Tags condition for `query-check`. Exercise **Duplicate**,
+   **Duplicate group**, **NOT group**, and **Remove**.
+   **Expected:** Each condition retains independent selections. OR branches
+   evaluate over the full scope, and NOT complements that scope. Invalid
+   references in any branch block execution even if another branch matches.
+6. **Action:** Run with **Selected set** scope, then a known zero-match query.
+   Cancel a run and change Data selection while another finishes.
+   **Expected:** Each success saves a child, including an empty set. The parent
+   remains available. Cancellation creates no partial set. A captured result
+   still saves when Data changes, without replacing the newly chosen Data set.
+7. **Action:** Use **Use Reference Selection** on a matching region condition,
+   edit it, then **Show Regions in Reference**.
+   **Expected:** Selection copying is explicit. Editing Query or Data previews
+   does not otherwise change Reference overlays.
+8. **Action:** Tag members of the saved result in Data with `TH termini`, recall
+   its parent, then **Sets → Load Query** and run again in Query.
+   **Expected:** Recall and the new run keep current tags, notes, and clustering,
+   including annotations outside Data. Run start pins the current annotation
+   revision. Older recipes remain unchanged. Spatial queries have no direct
+   tag-in-place result action or Label action.
+9. **Action:** Reopen and choose **Regenerate Set — Restore Historical
+   Annotations**. Inspect/cancel its confirmation, then confirm a repeat. Test
+   missing inputs, source changes, divergent reconstruction, and cancellation.
+   **Expected:** The confirmation names target/source and destructive source-wide
+   tags/notes/clustering restoration. Verification precedes replacement; failure
+   or cancellation preserves current annotations, sets, and Data selection.
 
 **Manual verification**
 
 - Status: Not run
-- Last verified: Never for the revised workflow
-- Updated: 2026-12-03
-- Notes: The core compound regional-profile workflow was exercised manually in
-  napari and behaved as expected. The full set of documented cases, including
-  cancellation, stale or incompatible sidecars, atlas changes, empty-table
-  handling, and regression checks for every existing query mode, was not run.
-  Stage 3 also has headless model, worker, scope, table-handoff, and
-  existing-mode regression coverage. The annotation workflow in steps 12–14
-  was added on 2026-10-27 and is **Not run** manually. Automated Qt checks cover
-  a simple soma query followed by tag/Label queries, duplicate display IDs,
-  cohort restriction, nonmatch and metadata preservation, repeated tags,
-  zero matches, empty inputs, cancellation, changed membership, and table-state
-  persistence.
+- Last verified: Never for the revised human workflow
+- Updated: 2026-12-17
+- Notes: Scripted desktop and automated evidence is recorded separately in
+  COMPOUND_QUERY_VALIDATION.md. It does not mark this full human procedure passed.
 
 ### UC-022: Adjust Clustermap Contrast and Compare Color Scales
 
@@ -3250,7 +3106,7 @@ colors, and atlas resolution scaling remain unchanged.
 
 **Steps and expected results**
 
-1. **Action:** In **Regions**, choose **Atlas Regions** as **Query source** and
+1. **Action:** In **Reference**, choose **Atlas Regions** as **Reference Region Selection** and
    select `MOs`. In **Reference**, enable **Show template** and **Show selected
    region segmentation**. Start in 2D and click napari's transpose-axes button.
    **Expected:** The reference image and region segmentation transpose together.
@@ -3299,7 +3155,7 @@ colors, and atlas resolution scaling remain unchanged.
 
 **Capability**
 
-The collapsible **Region Report** in **Regions** summarizes neurite coverage,
+The collapsible **Region Report** in **Analysis → Regional Analysis** summarizes neurite coverage,
 cable length, and reconstructed childless non-soma termini for a selected
 cohort. Its anatomical tree contains only regions with positive neurite node
 count or cable length in the cohort, together with their grouping ancestors.
@@ -3327,7 +3183,7 @@ selected region that a neuron actually contributes to. Parent rows cover
 retained descendants; **[direct]** rows cover their direct label only. Split
 rows include the laterality in the tag, for example **Region: CP
 (contralateral)**. This uses report membership by `file_id`, including
-cable-only intersections, and preserves existing Labels, Groups, Tags, Notes,
+cable-only intersections, and preserves existing Tags, Notes, named clustering assignments,
 colors, visibility, and Data row selection. Reapplying the same tag does not
 create duplicates. Report selection alone does not change annotations.
 
@@ -3349,8 +3205,8 @@ create duplicates. Report selection alone does not change annotations.
 
 **Steps and expected results**
 
-1. **Action:** Open **Regions** and expand **Region Report**. Set **Cohort** to
-   **Data table** and leave **Split by laterality** unchecked.
+1. **Action:** Open **Analysis → Regional Analysis** and expand **Region Report**. Set **Cohort** to
+   **All Set Members** and leave **Split by laterality** unchecked.
    **Expected:** The report updates in the background and names the cohort
    size. It shows the seven columns above and initially sorts **Cohort present
    (%)** descending within anatomical siblings. All branches start expanded.
@@ -3386,9 +3242,9 @@ create duplicates. Report selection alone does not change annotations.
 6. **Action:** In **Data**, select a smaller set of rows. Return to the report
    and choose **Selected rows**. Change the selected rows, then clear selection.
    **Expected:** The report follows the selected `file_id` cohort, independently
-   of Regions query scope. With no selected rows it clears and asks for a row
+   of the independent Query scope. With no selected rows it clears and asks for a row
    selection. It never falls back to the full table. Table membership changes
-   similarly update **Data table** reports; color-only edits do not regenerate
+   similarly update **All Set Members** reports; color-only edits do not regenerate
    measurements. Neuron tables, colors, and rendering are unchanged by reporting.
 7. **Action:** Exclude every represented region, including Outside/unmapped
    if present. Clear the exclusions, and click **Refresh Report**.
@@ -3429,7 +3285,7 @@ create duplicates. Report selection alone does not change annotations.
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-03
+- Updated: 2026-12-16
 - Added: 2026-10-27
 - Notes: The complete interactive napari workflow above has not been exercised.
   Automated tests cover cohort denominators, duplicate display identifiers,
@@ -3448,7 +3304,7 @@ create duplicates. Report selection alone does not change annotations.
 
 **Capability**
 
-**Regions** > **Regional-Profile Clustering** clusters neurons by their regional
+**Analysis → Regional Analysis → Regional-Profile Clustering** clusters neurons by their regional
 non-soma neurite profiles. Each row is one `file_id`; `neuron_id` is never the
 identity. Each feature is a retained region/group and laterality bucket.
 Absent contributions are zero. The initial modes are independent:
@@ -3480,21 +3336,21 @@ first pass.
 - Load `isocortex_total_right_brainglobe_flatmap.parquet`, its matching
   `.region_profile.parquet` sidecar, and `allen_mouse_25um` version `1.2`.
   Build a compatible profile using UC-021 if necessary.
-- In **Regions**, use **Atlas Regions**, **Whole Parquet**, **Soma** node types,
+- In **Query**, use **Atlas region**, **Parquet superset**, **Soma** node types,
   and MOs (**Secondary motor area**, atlas ID `993`) with **Include child
   regions** to populate Data with an MOs soma cohort. Record the exact `file_id`
   membership. A backend-only audit of the named sidecar found 1,898 such neurons;
   this count is not a record of passing the manual UI workflow.
 - Keep separately obtained IT-like/PT-like annotations keyed by `file_id`,
   with their source and annotation method recorded. Hold them aside for the
-  initial clustering run; enter them in Data's Label field only afterward.
+  initial clustering run; enter them as Data Tags only afterward.
   Use only the available annotated subset for overlay inspection and record
   the number of unlabelled neurons.
 
 **Steps and expected results**
 
 1. **Action:** Expand **Regional-Profile Clustering**. Set **Cohort scope** to
-   **Current table**, **Measurement** to **Neurite cable distribution**,
+   **All Set Members**, **Measurement** to **Neurite cable distribution**,
    **Anatomical grouping** to **Direct atlas regions**, **Laterality** to
    **Separate sides (including midline / unknown)**, and **Requested clusters**
    to `5`. Leave the annotation overlay at **None**.
@@ -3577,7 +3433,7 @@ first pass.
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-03
+- Updated: 2026-12-16
 - Added: 2026-10-27
 - Notes: The MOs workflow and IT-like/PT-like overlay have not been exercised
   manually in napari. Synthetic backend and Qt checks do not establish manual
@@ -3596,8 +3452,7 @@ first pass.
 
 **Capability**
 
-Find Data neurons through one structured query and choose visible columns
-independently. Tags support categorical annotation. Tag editing, deleting,
+Preview metadata/membership filters within the selected saved set. **Apply Filter / Create Set** or **Create New Set** commits a child; previews do not save populations. Spatial criteria are available in Query. Choose visible columns independently. Tags support categorical annotation. Tag editing, deleting,
 undoing, and recoloring use explicit action scopes and preserve neuron identity.
 
 **Prerequisites**
@@ -3697,7 +3552,7 @@ undoing, and recoloring use explicit action scopes and preserve neuron identity.
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-03
+- Updated: 2026-12-16
 - Notes: Backend and real Qt regression checks cover identity, grouping,
   field-specific text/regex search, column independence, tag editing, and
   persistence. The complete
@@ -3707,115 +3562,174 @@ undoing, and recoloring use explicit action scopes and preserve neuron identity.
 
 **Capability**
 
-Save complete Data queries as immutable set recipe revisions, reuse them inside
-queries, generate set heatmaps, and compare shared neurons and spatial regions.
-Each recipe records its original source, cohort queries, annotations and clustering
-inputs. Recall reproduces the saved version; later edits do not alter its membership.
+Require a name before generating and saving populations from queries,
+committed filters, manual edits,
+union/intersection/subtraction, and Search. Subtraction keeps the members of one
+set that are absent from another. Recall loads members with current annotations.
+Regeneration verifies historical recipes before destructive source-wide
+annotation restoration. Set Lineage visualizes the durable population graph.
+Deleted sets are hidden initially; **Show deleted sets** includes their retained
+provenance for inspection.
 
 **Prerequisites**
 
-- Load `isocortex_total_right_brainglobe_flatmap.parquet`, its matching atlas,
-  and the repeatable MOs5 Data cohort from UC-021. Record paths, atlas geometry,
-  cohort count, and the tested `file_id` values.
-- Choose A/B/C and unique controlled tags. Give A both `set-check-TH` and
-  `set-check-CP`, B only TH, and C only CP. Preserve other annotations and
-  ensure no other Data row has those test tags.
-- Region-query tags can additionally test a scientific workflow. Compartment
-  types alone do not establish biological identity; apply the AGENTS.md rules.
+- Complete UC-021's MOs5 query on the canonical source and matching atlas.
+  Record the source identity and original set ID/revision.
+- Choose distinct file IDs A/B/C. Give A `set-check-TH` and `set-check-CP`,
+  B only TH, C only CP. Ensure no other source neurons have these controlled
+  tags; retain unrelated annotations. Repeated display IDs are useful controls.
+- Use a fresh project or copy for destructive regeneration checks.
+
+**Required naming**
+
+- Before every Query run, including atlas/custom region, regional-profile, and
+  mask queries, fill **New set name (required)**. Before **Run Search**, fill the
+  Search field with the same label. In Data, enter **New set name** before
+  **Apply Filter / Create Set** or **Sets → Create New Set**; both buttons use
+  the same Data name field. Each generation needs a fresh name, even when its
+  conditions repeat.
+- Union, intersection, subtraction, adding/removing neurons, and saving
+  displayed matches before clustering open **Name New Set**. Enter **New set
+  name (required)** and click **Create Set**. **Cancel** creates nothing.
+- For each route, first try an empty name and whitespace only. Generation must
+  remain blocked and create no population or worker operation. Try an existing
+  name with different capitalization; it must be rejected. A running query or
+  Search reserves its name until it completes, fails, or is cancelled. Leading
+  and trailing whitespace is trimmed; the chosen name is retained in Sets and
+  provenance without an automatic numeric suffix. Recall and regeneration use
+  their recorded sets and do not require naming a new set.
 
 **Steps and expected results**
 
-1. **Action:** Clear the Data query. Add **Tags → Has all → set-check-TH**.
-   Expand **Sets**, enter `TH set` in **Set name**, and click
-   **Create Set from Query**. Repeat for CP as `CP set`.
-   **Expected:** Each row reports two members and its complete saved query.
-   A belongs to both sets, B only TH, and C only CP. Blank or duplicate set
-   names are rejected without replacing another definition.
-2. **Action:** Select `TH set` in the Sets list and click **Show Members**.
-   Select all shown rows and use an existing **Selected Rows** analysis.
-   **Expected:** The Data query explicitly becomes membership in TH set, its
-   A/B members are displayed and selected, and all other cohort rows remain
-   loaded. Additional conditions can narrow the displayed result without
-   changing the saved TH definition.
-3. **Action:** Click **Load Query**, add a condition for a particular named
-   clustering and a search term, and save a new set. Clear the Data query,
-   then use a Set rule to query that new set.
-   **Expected:** The complete query, including its run identity and search,
-   was captured. The saved set's initial membership equals the original query
-   result; changing visible columns or the active clustering does not alter it.
-4. **Action:** Load and edit a set's query/name, then use **Update Set from Query**.
-   Select an older entry in the revision dropdown and click **Recall Set**.
-   **Expected:** Updating creates a new revision and preserves older recipes.
-   Recall restores the earlier table context, query and assignments. A pinned set
-   can use the membership of an earlier revision without introducing a live cycle.
-5. **Action:** Add TH to C, then remove it. Hide A/B with an unrelated Data query
-   while inspecting the Sets counts.
-   **Expected:** The saved TH revision remains at two members. Updating explicitly
-   creates a revision with the new membership. Counts describe the saved revision;
-   Show Members intersects it with the current cohort. Recall restores its full
-   original context. Empty revisions remain defined.
-6. **Action:** For TH and CP separately, select the set and click
-   **Create Set Heatmap**. In **Tools → Heatmap Sources**, create separate blurred
-   layers with **Gaussian sigma (voxels): 1.00**. In **Histogram → Mask Creation**,
-   threshold each into a separate mask, recording the exact lower/upper bounds.
-   **Expected:** Heatmaps use complete current membership, independent of row
-   selection. Each derived layer retains the set ID, definition, and creation-time
-   `file_id` values. Membership changes do not automatically rebuild old layers.
-7. **Action:** In **Tools → Neuron Set Overlap**, choose the two sets and their
-   masks and click **Compare Sets**. Also try **Membership only**.
-   **Expected:** Neuron counts are A=2, B=2, intersection=1, union=3, and one
-   exclusive member per set; Jaccard is 1/3 and Dice is 1/2. Spatial voxels are
-   measured separately from the thresholded masks and depend on sigma and both
-   thresholds. Membership-only comparison needs no masks. Repeating a threshold
-   with the same or different bounds creates another independent mask. Repeating
-   blur creation retains earlier blur variants and their masks. **Cancel Mask
-   Creation** stops a background threshold job without publishing partial masks.
-8. **Action:** Click **Create Intersection Mask**, then test disjoint masks,
-   changed set membership, a different atlas, and mismatched grids/transforms.
-   **Expected:** A new binary mask contains only shared positive voxels, with
-   source transforms and provenance retained. Disjoint masks produce an empty
-   mask and explicit feedback. Stale membership or incompatible spatial
-   coordinates block spatial operations and explain which layers to recreate.
-9. **Action:** Open **View Provenance**, then **Rebuild from Source**. Reopen the
-   project and repeat recall and membership comparison. Test a changed source or
-   missing recipe artifact, and cancel a rebuild.
-   **Expected:** Rebuild reruns recorded region queries and clustering through the
-   backend, checking member identities and clustering partitions. Divergence,
-   unavailable inputs and cancellation preserve the working table and saved
-   revision. Earlier live sets are identified as legacy; imported state cannot
-   claim computational history that was never recorded.
-10. **Action:** Save a set, make a recognizable later tag/note edit, then recall
-    the older revision. Edit a historical annotation, reopen the project, and
-    click **Return to Working Table**. Inspect **Project History** and the Sets
-    **Verification** column, including after a cancelled or failed rebuild.
-    **Expected:** Recall shows historical annotations; historical edits do not
-    replace the saved working annotation branch. Return restores the later
-    working context. History shows input/output counts, reused/recomputed steps
-    and durable outcomes. Set status distinguishes verified, cancelled, missing
-    input and diverged results.
+1. **Action:** Preview Data **Tags → Has all → set-check-TH**. Enter `TH set`
+   in **New set name**, then expand **Sets** and **Create New Set**. Recall the
+   original cohort and repeat for CP.
+   **Expected:** Two saved children each have two members; the parent remains
+   available. Preview edits alone create no population. **Apply Filter / Create
+   Set** also commits a child. Update Set from Query and Clear Table are absent.
+2. **Action:** Select TH and **Recall Set** or **Show Members**. Edit A's tags
+   and note; recall another set containing A.
+   **Expected:** Data loads full saved membership with current annotations and
+   named assignments. Saved counts are unaffected by previews or tag edits.
+3. **Action:** **Load Query**, edit/run it in Query, and **Rename Set…**. Repeat
+   the query unchanged.
+   **Expected:** Loading preserves the Data preview. Running uses current
+   annotations and saves a distinct set ID. Renaming preserves membership/recipe.
+4. **Action:** Multi-select TH and CP and click **Union Sets / Create Set**, then
+   **Intersect Sets / Create Set**, naming each result in **Name New Set**.
+   Test disjoint and cross-source inputs.
+   **Expected:** Union is A/B/C, intersection is A. Empty intersections save
+   valid sets. Different source revisions are rejected. Recipes retain all
+   exact input revisions; no original membership changes.
+5. **Action:** Multi-select TH and CP, click **Subtract Sets / Create Set**,
+   choose `TH set − CP set` in **Subtract Sets**, and click **OK**. Name the result
+   `TH only` in **Name New Set** and click **Create Set**. Select the
+   original inputs again and repeat with `CP set − TH set`. Try **Cancel**, zero,
+   one, and three selected sets, disjoint sets, sets with identical membership,
+   an empty input, and inputs from different source revisions.
+   **Expected:** TH − CP saves a new one-member set containing B; CP − TH
+   contains C. The result loads in Data with current annotations. Subtraction
+   compares full `file_id` values, including when display IDs repeat. Original
+   memberships are unchanged. Disjoint inputs keep every member of the first
+   set; identical inputs save a valid empty set. Empty − TH is empty; TH − empty
+   retains TH. Cancel saves nothing; invalid selection counts and different
+   source revisions report an error without changing membership. **View
+   Provenance** preserves input order and both exact revisions; **Visualize Set
+   Lineage** labels the input arrows `keep (A)` and `subtract (B)`. Reopen the
+   project and regenerate the difference to recover the same members.
+6. **Action:** Recall TH, select A, and **Remove Selected from Table**. Recall
+   TH again, select B, and **Remove Unselected from Table**.
+   **Expected:** Each action saves a child containing B and records exact removed
+   file IDs and the parent revision. Scene layers remain independent.
+7. **Action:** On TH choose **Add Neurons / Create Child Set**. Search for C by
+   file ID/subject and also paste its full file ID twice. Test an invalid ID.
+   **Expected:** Both inputs work; duplicates collapse and A/B/C form a child.
+   Invalid input changes no population or annotations.
+8. **Action:** **Create Set Heatmap** for TH/CP, blur and threshold into masks,
+   then **Tools → Neuron Set Overlap → Compare Sets**. Test **Membership only**.
+   **Expected:** Full saved membership is used independently of Data selection.
+   Counts are 2/2, intersection 1, union 3, Jaccard 1/3, Dice 1/2. Spatial
+   measurements depend separately on thresholds/grid; mismatched masks are
+   rejected. New blur/threshold variants preserve earlier masks and layers.
+9. **Action:** Make later tags/notes and a named clustering, including a neuron
+   outside TH. Reopen and **Regenerate Set — Restore Historical Annotations**.
+   Cancel once, then confirm.
+   **Expected:** Confirmation names the target and destructive source-wide
+   scope. Only successful verified replay restores old tags, notes, and
+   assignments, including outside TH. Later annotations/assignments leave
+   working state. Existing set identities/catalog survive; failure or cancelled
+   replay preserves the preceding working state.
+10. **Action:** In **Project History**, select a later annotation or clustering
+    step and **Regenerate to This Point — Replace Current Annotations**.
+    **Expected:** Any recorded step is available, including after set creation.
+    Verified regeneration recovers the later working state from durable history.
+11. **Action:** Recall the original cohort and create five different filter
+    children. **Visualize Set Lineage** from its set controls; also open
+    **View Provenance → Set Lineage**.
+    **Expected:** Left-to-right source → recipe → parent set → five recipe/set
+    branches render clearly. Counts/details match records; overlapping/empty
+    subsets remain truthful. Scope/criterion arrows differ; combined sets show
+    multiple parents and cluster criteria identify assignment revisions.
+12. **Action:** Test **Fit Graph**, search, **Focus on Selected Set**, **Show
+    Ancestors**, **Show Descendants**, **Expand Branch**, **Collapse Branch**, and
+    **Project Overview**. Use **Show in Data**, rename a set, and refresh in both
+    light/dark themes.
+    **Expected:** Exact set references reach the controller, shared inputs stay
+    identifiable, hidden counts update, and focus/expanded branches survive.
+    Inspecting a recipe does not execute it.
+13. **Action:** Recall a surviving set, select a different leaf set in **Sets**,
+    and **Delete Set**. Keep Set Lineage open, then use **Project Overview**,
+    search, and the branch controls. Enable **Show deleted sets**, inspect the
+    deleted set, and disable the checkbox again. Repeat after deleting a parent
+    of a surviving set; reopen the project and inspect lineage.
+    **Expected:** The view refreshes automatically. With **Show deleted sets**
+    off initially, deleted sets and branches used only by them stay hidden in
+    all navigation modes. Current descendants remain visible; recipe details
+    identify hidden deleted inputs rather than drawing a new parent connection.
+    Enabling the checkbox restores the recorded graph, marks deleted sets gray
+    with `[deleted]`, and preserves their recorded details. Their **Show in
+    Data** and **Regenerate Set — Restore Historical Annotations** buttons are
+    disabled. Disabling hides them again and clears a deleted selection. The
+    checkbox choice survives refresh and saved view restoration. If every set
+    is deleted, the initial view is empty (retained clustering may still
+    appear); the history view still shows the recorded provenance.
+14. **Action:** **Export Interactive HTML** and open it with networking disabled,
+    once with **Show deleted sets** off and once with it on.
+    Reopen the project and inspect lineage again.
+    **Expected:** Export retains displayed scope, labels/details and navigation
+    offline, including the checkbox choice. The history export lets the reader
+    hide and show its included deleted sets. A current-only export omits deleted
+    branches. Plugin host actions stay disabled in standalone HTML. Saved
+    records rebuild lineage without scanning source nodes.
 
 **Manual verification**
 
 - Status: Not run
-- Last verified: Never for the revised workflow
-- Updated: 2026-12-03
-- Notes: Canonical-source scripted desktop acceptance passed on 2026-12-03:
-  MOs including descendants yielded 1,898 neurons, hierarchical/Ward soma
-  clustering made ten clusters, cluster seven had 118 members, and a manual
-  117-neuron subset entered corrected Pearson voxel correlation with
-  hierarchical/average clustering. The final tagged 19-neuron set rebuilt with
-  identical file IDs after reopening, and Return to Working Table restored later
-  annotations. Dark/light controls were inspected. Run
-  `pixi run python scripts/verify_set_recipe_workflow.py --source isocortex_total_right_brainglobe_flatmap.parquet --output /private/tmp/recipe-check-new`
-  with a new output folder to repeat. This does not mark the complete human
-  manual procedure as passed. Mask/blur preservation and cancellation steps
-  were added on 2026-12-04 and remain Not run as a human workflow.
+- Last verified: Never for the revised human workflow
+- Updated: 2026-12-17
+- Notes: Canonical-source scripted desktop acceptance and native light/dark
+  rendering evidence are recorded separately in COMPOUND_QUERY_VALIDATION.md.
+  Automated subtraction checks cover direction, empty results, repeated display
+  IDs, cancellation, invalid inputs, lineage roles, and regeneration after
+  reopening without cached Data states. The subtraction workflow has not been
+  manually exercised in napari.
+  Scripted desktop WebEngine checks on 2026-12-17 passed deletion refresh,
+  visibility toggling, all navigation modes, deleted-parent notes, an empty
+  catalog, view restoration, and offline export. Graph and durable-project
+  tests cover retained deletion records after reopening. These checks do not
+  mark the complete manual workflow as passed.
+  Required-name regression checks cover Query and mask inputs, filter commits,
+  Search before preflight, set operations, naming cancellation, whitespace,
+  duplicate and pending names, and keeping explicit names in saved recipes.
+  The revised naming workflow has not been manually exercised in napari.
+  Repeat with a new destination:
+  `pixi run python scripts/verify_set_recipe_workflow.py --source isocortex_total_right_brainglobe_flatmap.parquet --output /private/tmp/compound-set-check`.
 
 ### UC-028: Register a Loaded TIF or Import a NRRD as an Atlas Query Mask
 
 **Capability**
 
-Register an existing 3D Image or Labels layer for Regions mask queries. This
+Register an existing 3D Image or Labels layer for Query mask conditions. This
 allows a saved TIF to be reused after restarting napari. Positive voxel values
 are inside; zero and negative values are outside. Registration updates the
 layer's mask metadata and retains its data and appearance without creating an
@@ -3837,21 +3751,17 @@ explicit coordinate interpretation and optional nearest-neighbor alignment.
 
 **Steps and expected results**
 
-1. **Action:** Highlight the loaded TIF in napari's layer list. Open **Regions**,
-   choose **Query source: Mask Layer**, and click **Use Active Layer as Mask**.
-   **Expected:** The same layer appears checked in the mask selector. A status
+1. **Action:** Highlight the loaded TIF in napari's layer list. Open **Query**, add a rule, choose **Mask membership**, and click **Use Active Layer as Mask**.
+   **Expected:** The same layer becomes available in the selector; select it explicitly for this condition. A status
    confirms registration. No additional layer or volume is created. All positive
    values, including integer labels greater than one, belong to the query mask.
-2. **Action:** Inspect the mask summary, then choose **Search scope: Whole
-   Parquet**, **Node types: All node types**, and click **Find Neurons in Selected
-   Mask Layers**. Repeat with **Current Table** and another node-type selection.
-   **Expected:** The existing cancellable background search handles the imported
-   mask. Source-neuron exclusions cannot be inferred from a standalone TIF;
+2. **Action:** Inspect the mask summary, then choose **Search scope: Parquet superset** and **Node types: All node types**. Fill **New set name (required)** before **Run Query / Create Set — Keep Current Annotations**. Repeat with **Selected set**, another node-type selection, and a fresh set name.
+   **Expected:** Every successful background query, including zero matches, saves a new set with pinned mask UUID/revision and exclusion policy. Source-neuron exclusions cannot be inferred from a standalone TIF;
    the summary states this when no source identities are recorded. Known source
    metadata on an existing generated mask is preserved when registering it.
 3. **Action:** Click **Use Active Layer as Mask** again for the same layer.
    **Expected:** Registration is repeatable, without duplicating the layer or
-   altering its data. Only the chosen layer is checked for the next mask query.
+   altering its data. Choose masks explicitly per condition; registration leaves other conditions unchanged.
 4. **Action:** Try registering with no atlas or no active layer. Try a Points
    layer, a 2D/4D image, an incorrect grid shape, a transformed volume, or a layer
    recording a different atlas.
@@ -3860,7 +3770,7 @@ explicit coordinate interpretation and optional nearest-neighbor alignment.
    reset transforms. No automatic resampling or anatomical registration occurs.
    The registration button is disabled during an active query/profile build.
 5. **Action:** Save a project containing the imported mask, close, and reload it.
-   **Expected:** The mask is available for Regions queries without registering
+   **Expected:** The mask is available for Query conditions without registering
    it again. Image masks retain their Image type and original floating-point
    values; Labels masks retain their Labels type. The standalone TIF itself
    does not acquire plugin metadata or recover neuron-set provenance.
@@ -3873,8 +3783,8 @@ explicit coordinate interpretation and optional nearest-neighbor alignment.
    to Atlas Grid (nearest neighbor)**. Inspect the preview and click **Create
    Mask(s)**.
    **Expected:** Binary/label voxels and integer IDs are retained, including IDs
-   above 255. The imported mask is a new saved layer, eligible for Regions
-   queries only after verified native alignment. Missing directions, units,
+   above 255. The imported mask is a new saved layer, eligible for Query
+   conditions only after verified native alignment. Missing directions, units,
    orientation, invalid dimensions, or unconfirmed registration give specific
    errors. Grid conversion does not perform anatomical image registration.
 7. **Action:** Import with no atlas using complete supported anatomical header
@@ -4018,7 +3928,7 @@ splits bilateral objects connected across the midline.
 
 1. **Action:** At the bottom of **Tools**, expand **Mask Editor**. Inspect
    **Masks in main window:** and the explanation below it, then click **Open
-   Mask Editor...**. The button is also available in Histogram and Regions.
+   Mask Editor...**. The button is also available in Histogram and Query.
    Collapse and expand **Mask Editor**, **Blur Generation**, **Neuron Set
    Overlap**, and **Region Isolation**.
    **Expected:** A separate napari window opens with source selection, slice/3D
@@ -4090,7 +4000,7 @@ splits bilateral objects connected across the midline.
    changes retain existing previews but disable saving stale results. Errors are specific;
    no objects are silently dropped or downsampled. More than 10,000 detected
    objects requires narrowing the input or refining the mask before display.
-6. **Action:** Save/reopen the project and query the new masks in Regions.
+6. **Action:** Save/reopen the project and query the new masks in Query.
    **Expected:** Names, identities, integer voxels, alignment, source provenance,
    and edited results survive. Known source neurons remain eligible for the
    existing exclusion rule; missing provenance is reported explicitly.
@@ -4354,8 +4264,7 @@ matching CCFv3 voxel-correlation assignment is active, overlap reuses its saved
 region rules (including dilation), node filters, Pearson policy, and participating
 neurons. Editing the live Clustering controls does not remove the completed
 run's exclusions. The selected input scope can show a subset of that run;
-neurons outside it contribute no nodes or coverage. With **Whole Parquet**,
-this option uses the recorded run's input cohort. The **Exclusions** label
+neurons outside it contribute no nodes or coverage. **All Set Members** keeps the selected saved population explicit; an all-neurons source query can create a full-source set when needed. The **Exclusions** label
 names the source run. Clearing the checkbox previews current settings; those
 are also used when no matching voxel run is active.
 

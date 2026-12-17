@@ -1,43 +1,46 @@
-"""Real Qt compound-query annotations on a cohort populated by a simple query."""
+"""Real Qt profile queries publish sets before annotation operations."""
 
 from __future__ import annotations
 
 import time
-from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
-from napari_neuron_navigator.analysis.region_profile import build_region_profile
-from napari_neuron_navigator.analysis.region_query import RegionSelection
-from napari_neuron_navigator.neuron_query import NeuronQuery, QueryCondition, QueryGroup
-from tests.region_profile_stage0_fixtures import morphology_fixture_frame
-from tests.test_region_profile_stage1 import (
-    profile_atlas as profile_atlas,  # noqa: PLC0414
+from napari_neuron_navigator.analysis.region_profile import (
+    Compartment,
+    build_region_profile,
 )
+from napari_neuron_navigator.analysis.region_query import (
+    RegionalMeasurement,
+    RegionalThreshold,
+    RegionSelection,
+    ThresholdComparison,
+    serialize_query,
+)
+from napari_neuron_navigator.neuron_query import (
+    NeuronQuery,
+    QueryCondition,
+    QueryGroup,
+    RegionalProfileCondition,
+    RegionNodeCondition,
+)
+from tests.region_profile_stage0_fixtures import morphology_fixture_frame
+from tests.test_provenance_widget import owner as owner  # noqa: PLC0414
+from tests.test_region_profile_stage1 import profile_atlas as profile_atlas  # noqa: PLC0414
 
 
-def _wait(app, owner):
+def wait_query(app, panel):
     deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
+    while panel.thread is not None and time.monotonic() < deadline:
         app.processEvents()
-        if owner._regional_query_thread is None:
-            return
         time.sleep(0.01)
-    raise AssertionError("Compound query did not finish")
+    assert panel.thread is None, panel.status.text()
 
 
 @pytest.fixture
-def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch, recipe_project):
-    from napari_neuron_navigator.db import NeuronDatabase
-    from napari_neuron_navigator.widgets.compound_region_query import (
-        CONDITION_TERMINUS_COUNT,
-        SUBJECT_NEURITE,
-        StructuredRegionCondition,
-        StructuredRegionGroup,
-    )
+def query_owner(owner, qt_app, profile_atlas, tmp_path):
     from napari_neuron_navigator.widgets.neuron_table import NeuronMetadataUpdate
-    from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
 
     frame = morphology_fixture_frame()
     lower_tip = (frame.file_id == "mirror-lower.swc") & (frame.node_id == 900)
@@ -48,285 +51,203 @@ def query_owner(qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch, reci
     source = tmp_path / "source.parquet"
     pd.concat([frame, outside], ignore_index=True).to_parquet(source, index=False)
     build_region_profile(source, profile_atlas)
-    database = NeuronDatabase(source)
-    viewer = viewer_model
-    owner = NeuronViewerWidget(viewer)
-    recipe_project(owner, source)
-    try:
-        owner._db, owner._atlas = database, profile_atlas
-        owner._whole_parquet_region_selector.set_atlas(profile_atlas)
-        owner._whole_parquet_region_selector.select_region_by_id(11)
-        owner._query_neurons_by_region(soma_only=True)
-        assert set(owner._current_table_file_ids()) == {
-            "mirror-lower.swc",
-            "mirror-upper.swc",
-        }, owner._regions_status_label.text()
-        table = owner._neuron_table
-        table.apply_metadata_updates(
-            {
-                file_id: NeuronMetadataUpdate(tags=("keep",))
-                for file_id in table.file_ids()
-            }
-        )
-        with owner._workflow.change("annotations.edit", {}):
-            table._entries["mirror-upper.swc"].notes = "Preserve this note"
-        table.select_file_ids(["mirror-upper.swc"])
-        owner._compound_region_query.set_atlas(profile_atlas)
-        owner._compound_region_query.set_value(
-            StructuredRegionGroup(
-                children=(
-                    StructuredRegionCondition(
-                        subject=SUBJECT_NEURITE,
-                        condition=CONDITION_TERMINUS_COUNT,
-                        region_selection=RegionSelection.from_ids([22]),
-                    ),
-                )
+    owner._create_recipe_project(tmp_path / "project")
+    owner._load_parquet_path(source)
+    owner._atlas = profile_atlas
+    panel = owner._query_panel
+    panel.editor.set_query(
+        NeuronQuery(QueryGroup("all", (RegionNodeCondition((11,), (1,)),)))
+    )
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
+    panel.run_query()
+    wait_query(qt_app, panel)
+    assert panel.status.text().startswith("Saved"), panel.status.text()
+    table = owner._neuron_table
+    assert set(table.file_ids()) == {"mirror-lower.swc", "mirror-upper.swc"}
+    table.apply_metadata_updates(
+        {fid: NeuronMetadataUpdate(tags=("keep",)) for fid in table.file_ids()}
+    )
+    with owner._workflow.change("annotations.edit", {}):
+        table._entries["mirror-upper.swc"].notes = "Preserve this note"
+    condition = RegionalProfileCondition(
+        serialize_query(
+            RegionalThreshold(
+                Compartment.NEURITE,
+                RegionalMeasurement.TERMINUS_COUNT,
+                ThresholdComparison.GREATER_THAN,
+                0,
+                RegionSelection.from_ids([22]),
             )
         )
-        owner._region_query_source_combo.setCurrentText("Compound Region Query")
-        owner._refresh_regional_profile_status()
-        owner._set_region_query_buttons_enabled(True)
-        monkeypatch.setattr(
-            owner,
-            "_populate_neuron_table",
-            MagicMock(wraps=owner._populate_neuron_table),
-        )
-        yield owner
-    finally:
-        owner._on_neuron_viewer_destroyed()
-        owner.close()
-        owner.deleteLater()
-        qt_app.processEvents()
-        database.close()
+    )
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (condition,))))
+    panel.scope.setCurrentIndex(panel.scope.findData("set"))
+    return owner
 
 
-@pytest.mark.parametrize("action", ["tag"])
-def test_simple_query_cohort_can_be_annotated_without_replacing_rows(
-    query_owner, qt_app, action
+def test_profile_query_saves_child_then_tags_members_without_losing_parent_annotations(
+    query_owner, qt_app
 ):
-    from napari_neuron_navigator.widgets.neuron_table import NeuronTableWidget
+    from napari_neuron_navigator.widgets.neuron_table import NeuronMetadataUpdate
 
     owner = query_owner
-    editor, table = owner._compound_region_query, owner._neuron_table
-    before = {key: value.to_state() for key, value in table._entries.items()}
-    assert owner._region_query_scope_combo.currentText() == "Whole Parquet"
-    editor.result_action_combo.setCurrentIndex(
-        editor.result_action_combo.findData(action)
+    flow, table, panel = owner._workflow, owner._neuron_table, owner._query_panel
+    parent = flow.active_set()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
     )
-    assert owner._region_query_scope_combo.currentText() == "Current Table"
-    assert not owner._region_query_scope_combo.isEnabled()
-    editor.annotation_input.setText("MID termini")
-    owner._region_query_find_btn.click()
-    snapshot = owner._regional_query_snapshot
-    assert set(snapshot["input_file_ids"]) == set(before)
-    assert snapshot["result_action"] == action
-    assert not editor._result_controls.isEnabled()
-    # The action/text is captured before the worker starts.
-    editor.annotation_input.setText("Changed after launch")
-    _wait(qt_app, owner)
-    assert set(table.file_ids()) == set(before)
-    owner._populate_neuron_table.assert_not_called()
-    assert table._entries["mirror-upper.swc"].to_state() == before["mirror-upper.swc"]
-    expected = dict(before["mirror-lower.swc"])
-    expected["tags"] = ["keep", "MID termini"]
-    assert table._entries["mirror-lower.swc"].to_state() == expected
-    assert table.get_selected_file_ids() == ["mirror-upper.swc"]
-    assert "tags" in table._visible_column_keys
-    assert "group" not in table._visible_column_keys
-    assert "retained all 2 table neurons" in owner._regions_status_label.text()
-    assert not owner._region_query_scope_combo.isEnabled()
-    assert editor._result_controls.isEnabled()
-
-    restored = NeuronTableWidget()
-    try:
-        restored.import_state(table.export_state())
-        assert restored._entries["mirror-lower.swc"].to_state() == expected
-        assert set(restored.file_ids()) == set(before)
-    finally:
-        restored.close()
-        restored.deleteLater()
-
-    # Repeating the same annotation is safe and tags stay unique.
-    editor.annotation_input.setText("MID termini")
-    owner._region_query_find_btn.click()
-    _wait(qt_app, owner)
-    assert table._entries["mirror-lower.swc"].to_state() == expected
-
-
-def test_zero_matches_leave_all_rows_and_annotations_unchanged(query_owner, qt_app):
-    from napari_neuron_navigator.widgets.compound_region_query import (
-        CONDITION_TERMINUS_COUNT,
-        SUBJECT_NEURITE,
-        StructuredRegionCondition,
-        StructuredRegionGroup,
+    panel.run_query()
+    wait_query(qt_app, panel)
+    child = flow.active_set()
+    assert child.set_id != parent.set_id
+    assert child.members == ("mirror-lower.swc",)
+    assert set(flow.saved_sets().get(parent.set_id).members) == {
+        "mirror-lower.swc",
+        "mirror-upper.swc",
+    }
+    table.apply_metadata_updates(
+        {"mirror-lower.swc": NeuronMetadataUpdate(tags=("MID termini",))}
     )
+    owner._recall_recipe_set(parent)
+    assert table._entries["mirror-lower.swc"].tags == ("keep", "MID termini")
+    assert table._entries["mirror-upper.swc"].notes == "Preserve this note"
 
-    owner = query_owner
-    editor, table = owner._compound_region_query, owner._neuron_table
-    before = table.export_state()
-    editor.result_action_combo.setCurrentIndex(
-        editor.result_action_combo.findData("tag")
-    )
-    editor.annotation_input.setText("No matches")
-    editor.set_value(
-        StructuredRegionGroup(
-            children=(
-                StructuredRegionCondition(
-                    subject=SUBJECT_NEURITE,
-                    condition=CONDITION_TERMINUS_COUNT,
-                    region_selection=RegionSelection.from_ids([33]),
+
+def test_zero_matches_still_create_a_saved_empty_set(query_owner, qt_app):
+    owner, panel = query_owner, query_owner._query_panel
+    parent = owner._workflow.active_set()
+    query = panel.editor.query()
+    panel.editor.set_query(
+        NeuronQuery(
+            QueryGroup(
+                "all",
+                (
+                    *query.root.children,
+                    QueryCondition("tags", "all", ("absent",)),
                 ),
             )
         )
     )
-    owner._run_compound_region_query()
-    _wait(qt_app, owner)
-    after = table.export_state()
-    after.pop("provenance")
-    before.pop("provenance")
-    assert after == before
-    owner._populate_neuron_table.assert_not_called()
-    assert "Tagged 0 matching" in owner._regions_status_label.text()
-
-
-def test_membership_change_during_query_discards_annotation_result(query_owner, qt_app):
-    owner = query_owner
-    editor, table = owner._compound_region_query, owner._neuron_table
-    editor.result_action_combo.setCurrentIndex(
-        editor.result_action_combo.findData("tag")
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
     )
-    editor.annotation_input.setText("Must not apply")
-    owner._run_compound_region_query()
-    # Normal edits are gated during a running operation. Simulate an external
-    # context replacement to exercise the additional stale-result guard.
-    with owner._workflow.restoring():
-        table.remove_file_ids(["mirror-upper.swc"])
-    before = table.export_state()
-    _wait(qt_app, owner)
-    assert table.export_state() == before
-    assert "membership changed" in owner._regions_status_label.text()
-    owner._populate_neuron_table.assert_not_called()
+    panel.run_query()
+    wait_query(qt_app, panel)
+    child = owner._workflow.active_set()
+    assert child.members == ()
+    assert child.set_id != parent.set_id
+    assert owner._workflow.saved_sets().get(parent.set_id).members == parent.members
 
 
-def test_empty_annotation_and_empty_table_do_not_start_query(query_owner):
-    owner = query_owner
-    editor = owner._compound_region_query
-    editor.result_action_combo.setCurrentIndex(
-        editor.result_action_combo.findData("tag")
+def test_switching_data_during_query_keeps_captured_scope_and_new_selection(
+    query_owner, qt_app
+):
+    owner, panel = query_owner, query_owner._query_panel
+    flow = owner._workflow
+    parent = flow.active_set()
+    other = flow.edit_set_members(
+        parent,
+        (),
+        operation="retain",
+        name=f"Fixture set {len(flow.saved_sets().sets()) + 1}",
     )
-    editor.annotation_input.setText("  ")
-    owner._run_compound_region_query()
-    assert owner._regional_query_thread is None
-    assert "Enter annotation text" in owner._regions_status_label.text()
-    editor.annotation_input.setText("MID termini")
-    owner._neuron_table.populate([])
-    owner._run_compound_region_query()
-    assert owner._regional_query_thread is None
-    assert "Current table is empty" in owner._regions_status_label.text()
-    owner._populate_neuron_table.assert_not_called()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
+    panel.run_query()
+    flow.select_saved_set(other)
+    wait_query(qt_app, panel)
+    assert flow.active_set().set_id == other.set_id
+    assert owner._neuron_table.file_ids() == []
+    results = [
+        item
+        for item in flow.saved_sets().sets()
+        if item.set_id not in {parent.set_id, other.set_id}
+    ]
+    assert len(results) == 1
+    assert results[0].members == ("mirror-lower.swc",)
 
 
-def test_cancel_discards_a_queued_completion_without_annotating(query_owner):
-    from types import SimpleNamespace
+def test_unfinished_conditions_block_run_and_empty_metadata_selection_is_valid(
+    query_owner, qt_app
+):
+    owner, panel = query_owner, query_owner._query_panel
+    panel.name_edit.setText("Empty metadata result")
+    panel.editor.set_query(NeuronQuery(QueryGroup("all", (RegionNodeCondition(),))))
+    panel._validate_draft()
+    assert not panel.run_button.isEnabled()
+    panel.editor.set_query(
+        NeuronQuery(QueryGroup("all", (QueryCondition("tags", "any", ()),)))
+    )
+    panel._validate_draft()
+    assert panel.run_button.isEnabled()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
+    panel.run_button.click()
+    wait_query(qt_app, panel)
+    assert owner._workflow.active_set().members == ()
 
-    owner = query_owner
-    before = owner._neuron_table.export_state()
-    owner._regional_query_snapshot = {"result_action": "tag"}
-    owner._regional_query_worker = SimpleNamespace(cancel=lambda: None)
-    owner._cancel_regional_query()
-    owner._on_regional_query_finished(SimpleNamespace())
-    assert owner._neuron_table.export_state() == before
-    owner._populate_neuron_table.assert_not_called()
-    assert "cancelled" in owner._regions_status_label.text()
-    owner._regional_query_worker = None
+
+def test_cancel_discards_queued_completion_without_new_set_or_tags(query_owner, qt_app):
+    owner, panel = query_owner, query_owner._query_panel
+    before = owner._workflow.saved_sets().to_state()
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
+    )
+    panel.run_query()
+    panel.cancel()
+    wait_query(qt_app, panel)
+    assert owner._workflow.saved_sets().to_state() == before
+    assert "cancel" in panel.status.text().lower()
 
 
-def test_result_actions_and_other_query_sources_keep_scope_controls_consistent(
+def test_profile_prerequisites_and_query_draft_are_independent_of_data_preview(
     query_owner,
 ):
-    owner = query_owner
-    editor = owner._compound_region_query
-    assert editor.result_action() == "replace"
-    assert editor.annotation_input.isHidden()
-    editor.result_action_combo.setCurrentIndex(
-        editor.result_action_combo.findData("tag")
-    )
-    assert not editor.annotation_input.isHidden()
-    assert owner._region_query_find_btn.text() == "Tag Matches in Current Table"
-    owner._region_query_source_combo.setCurrentText("Atlas Regions")
-    assert owner._region_query_scope_combo.isEnabled()
-    assert owner._region_query_find_btn.text() == "Find Neurons in Selected Regions"
-    owner._region_query_source_combo.setCurrentText("Compound Region Query")
-    assert not owner._region_query_scope_combo.isEnabled()
-    editor.result_action_combo.setCurrentIndex(
-        editor.result_action_combo.findData("replace")
-    )
-    assert owner._region_query_scope_combo.isEnabled()
-    assert owner._region_query_find_btn.text() == "Run Compound Region Query"
+    owner, panel = query_owner, query_owner._query_panel
+    before = panel.editor.query()
+    owner._neuron_table.set_query(NeuronQuery(text="mirror-upper"))
+    assert panel.editor.query() == before
+    owner._regional_profile_sidecar_path().unlink()
+    panel._validate_draft()
+    assert not panel.run_button.isEnabled()
+    assert "profile" in panel.prerequisites.text().lower()
 
 
-def test_query_tags_populate_data_filters_and_themed_controls(
-    query_owner, qt_app, tmp_path
+def test_regenerate_menu_restores_historical_annotations_after_restart(
+    query_owner, qt_app, monkeypatch
 ):
-    import numpy as np
-    from napari.qt import get_stylesheet
-    from qtpy.QtWidgets import QScrollArea
+    from napari_neuron_navigator.widgets.neuron_table import NeuronMetadataUpdate
+    from tests.test_provenance_widget import wait_task
 
-    owner = query_owner
-    editor, table = owner._compound_region_query, owner._neuron_table
-    editor.result_action_combo.setCurrentIndex(
-        editor.result_action_combo.findData("tag")
+    owner, panel = query_owner, query_owner._query_panel
+    panel.name_edit.setText(
+        f"Query fixture {len(panel.owner._workflow.saved_sets().sets()) + 1}"
     )
-    editor.annotation_input.setText("MID termini")
-    owner._run_compound_region_query()
-    _wait(qt_app, owner)
-    table.set_query(
-        NeuronQuery(
-            QueryGroup("all", (QueryCondition("tags", "all", ("MID termini",)),))
-        )
+    panel.run_query()
+    wait_query(qt_app, panel)
+    child = owner._workflow.active_set()
+    owner._neuron_table.apply_metadata_updates(
+        {"mirror-lower.swc": NeuronMetadataUpdate(tags=("later",))}
     )
-    shown = {
-        file_id
-        for row, file_id in table._iter_rows_with_file_ids()
-        if not table._table.isRowHidden(row)
-    }
-    assert shown == {"mirror-lower.swc"}
-    assert table._filter_summary_label.text() == "Showing 1 of 2 neurons"
-    assert len(table.file_ids()) == 2
-    table.tag_action_selector.set_selection(("MID termini", "keep"))
-    assert set(table.get_selected_file_ids()) <= {"mirror-lower.swc"}
-    table.tag_tools.set_expanded(True)
-    table.delete_tags_button.click()
-    # Both checked names are removed from the displayed match only.
-    assert table._entries["mirror-lower.swc"].tags == ()
-    assert table._entries["mirror-upper.swc"].tags == ("keep",)
-    table.undo_tags_button.click()
-    assert set(table._entries["mirror-lower.swc"].tags) == {"MID termini", "keep"}
-    ids = table.file_ids()
-    layer = owner.viewer.add_points(
-        np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]),
-        name="Soma Labels",
-        metadata={"file_ids": ids},
-        face_color=[table.get_color(file_id) for file_id in ids],
-    )
-    owner._current_neuron_layers.append(layer)
-    owner._highlighted_file_ids = None
-    table.tag_action_scope.setCurrentIndex(table.tag_action_scope.findData("table"))
-    table.color_tags_button.click()
-    np.testing.assert_allclose(
-        layer.face_color, [table.get_color(file_id) for file_id in ids]
-    )
-    assert table.get_color(ids[0]) != table.get_color(ids[1])
-    owner._tabs.setCurrentIndex(0)
-    owner.resize(1200, 1050)
-    owner.show()
-    scroll = owner._tabs.widget(0).findChild(QScrollArea)
-    for theme in ("dark", "light"):
-        owner.viewer.theme = theme
-        owner.setStyleSheet(get_stylesheet(theme))
-        qt_app.processEvents()
-        scroll.ensureWidgetVisible(table)
-        qt_app.processEvents()
-        preview = tmp_path / f"data_annotation_filters_{theme}.png"
-        assert owner.grab().save(str(preview))
-        print(f"Data annotation filters {theme} preview: {preview}")
+    folder = owner._workflow.store.folder
+    owner._checkpoint_recipe_project()
+    owner._workflow.store.close()
+    owner._workflow.store = None
+    owner._open_recipe_project(folder)
+    wait_task(qt_app, owner)
+    assert "later" in owner._neuron_table._entries["mirror-lower.swc"].tags
+    monkeypatch.setattr(owner, "_confirm_historical_regeneration", lambda _: True)
+    sets = owner._neuron_table._sets_panel
+    sets.refresh()
+    for row in range(sets.summary_table.rowCount()):
+        if sets.summary_table.item(row, 0).text() == child.name:
+            sets.summary_table.selectRow(row)
+            break
+    sets.rebuild_set()
+    wait_task(qt_app, owner)
+    assert owner._workflow.active_set().set_id == child.set_id
+    assert owner._neuron_table._entries["mirror-lower.swc"].tags == ("keep",)

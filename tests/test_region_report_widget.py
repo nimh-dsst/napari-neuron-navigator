@@ -304,10 +304,11 @@ def test_regions_tab_tracks_actual_data_selection(
         assert set(report_widget._cohort_provider("table")) == set(cohort)
         widget._neuron_table._table.selectRow(0)
         assert len(report_widget._cohort_provider("selected")) == 1
-        assert widget._tabs.tabText(1) == "Regions"
-        assert widget._tabs.widget(1).isAncestorOf(report_widget)
+        analysis_index = widget._tabs.indexOf(widget._analysis_tab)
+        assert widget._tabs.tabText(1) == "Query"
+        assert widget._analysis_tab.isAncestorOf(report_widget)
         report_widget.section.set_expanded(True)
-        widget._tabs.setCurrentIndex(1)
+        widget._tabs.setCurrentIndex(analysis_index)
         widget.resize(1800, 1050)
         widget.show()
         deadline = time.monotonic() + 15
@@ -366,7 +367,7 @@ def test_regions_tab_tracks_actual_data_selection(
         assert report_widget._report.cohort_count == 1
         assert widget._neuron_table.get_selected_file_ids() == selection_before
         widget._tabs.setCurrentIndex(1)
-        scroll = widget._tabs.widget(1).findChild(QScrollArea)
+        scroll = widget._analysis_tab.findChild(QScrollArea)
         scroll.ensureWidgetVisible(report_widget)
         qt_app.processEvents()
         # Apply the same napari themes used when hosted in a viewer window.

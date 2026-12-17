@@ -20,8 +20,14 @@ Install [Pixi](https://pixi.sh/latest/#installation) and
 [Git](https://git-scm.com/downloads). The project supports Windows, macOS on
 Apple Silicon, and Linux.
 
-Pixi manages Python 3.11 or 3.12, napari 0.9.x, and the project's dependencies
-using the repository lock file.
+Pixi manages Python 3.13, napari 0.9.x, PyQt6/WebEngine, and the project's
+dependencies using the repository lock file. The macOS environment requires
+macOS 14 or newer on Apple Silicon.
+
+Compound queries automatically create saved neuron sets. Recall keeps current
+annotations; historical regeneration explicitly restores older annotations.
+This release uses a new project format and rejects older project folders.
+See [validation and platform coverage](COMPOUND_QUERY_VALIDATION.md).
 
 ## Installation
 

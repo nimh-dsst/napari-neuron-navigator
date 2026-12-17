@@ -191,14 +191,16 @@ clustering and set-revision changes save automatically. **Save Project** creates
 a checkpoint and saves app-created layers and display settings. Saving errors
 block further edits until **Retry Saving** succeeds.
 
-Expand **Sets** and use **Create Set from Query** to save the original source,
-region/cohort queries, annotations, exact clustering inputs and final query as
-an immutable recipe revision. Later edits do not change that revision's members.
+Enter **New set name** in Data, then expand **Sets** and use **Create New Set**
+to save the current filter as an immutable child set. In Query and Search,
+**New set name (required)** must be filled before running. Recipes retain the
+source, conditions, annotations and exact clustering inputs. Later edits do not
+change saved membership.
 Tags added from Search results retain the saved search computation and ranking
 when that search was run in this project. Imported results with unavailable
 history are identified as incomplete.
-**Update Set from Query** creates another revision; the revision dropdown retains
-earlier versions. **Recall Set** restores a verified saved context, and **Rebuild
+Rerunning a query with a fresh name creates another set; earlier sets remain
+available. **Recall Set** restores a verified saved context, and **Rebuild
 from Source** reruns recorded computations and checks their membership. Both
 preserve the working context on error or cancellation. **View Provenance** shows
 the recorded steps and counts. **Project History** also shows failed/cancelled
@@ -237,15 +239,45 @@ filter rows. **Color by Tag Combination** uses complete tag sets and gray for
 untagged neurons; **Set Color...** applies one chosen color to the scope.
 See [UC-026](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-026-tag-data-neurons-and-build-queries-with-chosen-columns).
 
-Expand **Data → Sets**, enter a name, and use **Create Set from Query** to save
-an immutable recipe revision, including named clustering, search, and other set
-conditions. **Load Query** restores its conditions for editing; **Update Set from
-Query** creates another revision while retaining the set's identity. **Show
-Members** queries/selects the chosen revision's members, and **Create Set
-Heatmap** uses that revision's whole membership. Existing version 1/2 live set
-definitions retain their legacy behavior until a reproducible revision is saved.
+Every new neuron set requires an explicit name before generation. In **Query**
+and **Search**, fill **New set name (required)** before running. This includes
+mask and regional-profile queries. In **Data**, enter **New set name** before
+**Apply Filter / Create Set**. Empty or whitespace-only names are blocked;
+names already saved or being generated are rejected, ignoring capitalization.
+The chosen name is captured before work begins and saved without an automatic
+suffix.
+
+Enter **New set name** in Data, expand **Sets**, and use **Create New Set** to
+commit the current metadata filter as a new child of the recalled set. Query and Search
+runs also save sets automatically. **Load Query** restores conditions for
+editing; running the query saves a new set. **Recall Set** and **Show Members**
+load saved membership with current annotations, and **Create Set Heatmap** uses
+the chosen set's whole membership. Existing version 1/2 live set definitions
+retain their legacy behavior until a reproducible set is saved.
 Generated heatmaps retain their creation-time source IDs and require rebuilding
 when a different membership is used.
+
+To find members unique to one of two saved sets, select both in **Sets** and
+click **Subtract Sets / Create Set**. Choose the direction in **Subtract Sets**:
+**A − B** keeps members of A that are absent from B; **B − A** reverses the
+comparison. Click **OK**, enter a name in **Name New Set**, and click **Create
+Set** to save and load the result. **Cancel** creates nothing. Empty results are
+valid, and both inputs must belong to the same source revision. The recipe
+records both inputs in order, and Set Lineage marks
+them **keep (A)** and **subtract (B)**. **Union Sets / Create Set** and
+**Intersect Sets / Create Set** remain available for combining selected sets.
+These operations, manual additions/removals, and committing a filter before
+clustering also require **Name New Set**. Cancelling the name dialog creates
+nothing. Recalling or regenerating an existing set keeps its recorded name.
+
+**Visualize Set Lineage** hides deleted sets and branches used only by them
+initially. Enable **Show deleted sets** to inspect the retained history; deleted
+sets appear gray with **[deleted]** and their Data actions are disabled. Current
+descendants remain visible when a parent is deleted, with a note in the recipe
+details explaining the hidden input. The checkbox choice survives refresh and
+saved view restoration. **Export Interactive HTML** keeps the displayed scope
+and checkbox choice, so a history export can hide and show its deleted sets
+offline.
 
 Project-owned query/annotation state is serialized separately from the source
 database. A project folder is required before loading data; recipes and completed
@@ -273,7 +305,7 @@ The volume must already match the loaded atlas's native grid; positive values
 are inside the mask. Registration persists in projects. Standalone TIFs do not
 restore source-neuron or set membership. See
 [UC-028](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-028-register-a-loaded-tif-as-an-atlas-query-mask).
-See [UC-027](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-027-define-live-neuron-sets-and-compare-their-spatial-regions).
+See [UC-027](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions).
 
 Compound queries read a compact `source.region_profile.parquet` sidecar. Use
 **Build Regional Profile** in the editor when a compatible sidecar is missing;

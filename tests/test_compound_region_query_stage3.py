@@ -57,6 +57,7 @@ def _import_editor_module():
         "QLineEdit",
         "QProgressBar",
         "QPushButton",
+        "QTabWidget",
         "QVBoxLayout",
         "QWidget",
     ):

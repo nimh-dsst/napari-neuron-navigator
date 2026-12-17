@@ -26,6 +26,7 @@ from qtpy.QtWidgets import (
     QLineEdit,
     QProgressBar,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -45,6 +46,7 @@ from ..analysis.region_query import (
     SomaIn,
     ThresholdComparison,
 )
+from ..isocortex_layers import CustomRegionHierarchy
 from .region_selector import RegionSelectorWidget
 
 SUBJECT_SOMA = "soma"
@@ -310,15 +312,21 @@ def format_structured_query(query: RegionQuery) -> str:
 
 
 class RegionPickerDialog(QDialog):
-    """One reusable atlas hierarchy picker for every condition row."""
+    """Pick a condition's regions from the atlas or a custom hierarchy."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Select Regions for Condition")
         self.resize(620, 680)
         layout = QVBoxLayout(self)
+        self._tabs = QTabWidget()
         self._selector = RegionSelectorWidget()
-        layout.addWidget(self._selector)
+        self._tabs.addTab(self._selector, "Atlas Regions")
+        from .custom_region_selector import CustomRegionSelectorWidget
+
+        self._custom_selector = CustomRegionSelectorWidget()
+        self._tabs.addTab(self._custom_selector, "Custom Regions")
+        layout.addWidget(self._tabs)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -327,23 +335,53 @@ class RegionPickerDialog(QDialog):
     def set_atlas(self, atlas: object) -> None:
         self._selector.set_atlas(atlas)
 
-    def set_selection(self, selection: RegionSelection | None) -> None:
+    def set_custom_hierarchy(
+        self,
+        hierarchy: CustomRegionHierarchy | None,
+        *,
+        unavailable_message: str = "Custom regions are unavailable for the loaded atlas.",
+    ) -> None:
+        if hierarchy is None:
+            self._custom_selector.clear_with_message(unavailable_message)
+        else:
+            self._custom_selector.set_hierarchy(hierarchy)
+
+    @property
+    def selection_origin(self) -> str:
+        return (
+            "custom" if self._tabs.currentWidget() is self._custom_selector else "atlas"
+        )
+
+    def set_selection(
+        self, selection: RegionSelection | None, *, origin: str = "atlas"
+    ) -> None:
         ids = () if selection is None else selection.region_ids
-        self._selector.set_selected_ids(ids)
+        self._selector.set_selected_ids(ids if origin == "atlas" else ())
         self._selector.set_include_children_enabled(
             True if selection is None else selection.include_descendants
+        )
+        self._custom_selector.set_selected_region_ids(ids if origin == "custom" else ())
+        self._tabs.setCurrentWidget(
+            self._custom_selector if origin == "custom" else self._selector
         )
 
     def selection(
         self, structures: Mapping[int, Mapping[str, object]]
     ) -> RegionSelection | None:
-        region_ids = self._selector.get_selected_ids(include_children=False)
+        custom = self.selection_origin == "custom"
+        region_ids = (
+            self._custom_selector.get_selected_region_ids()
+            if custom
+            else self._selector.get_selected_ids(include_children=False)
+        )
         if not region_ids:
             return None
         return RegionSelection.from_ids(
             region_ids,
             structures=structures,
-            include_descendants=self._selector.include_children_enabled(),
+            include_descendants=(
+                False if custom else self._selector.include_children_enabled()
+            ),
         )
 
 

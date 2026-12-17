@@ -78,7 +78,7 @@ from ..isocortex_layers import (
 from ..logging_utils import configure_debug_logging, startup_timing
 from ..mask_layers import MaskRegistry, is_mask, source_records
 from ..mask_models import layer_identity, validate_native_mask
-from ..neuron_provenance import atlas_description, file_identity, json_value
+from ..neuron_provenance import file_identity, json_value
 from ..neuron_table_ops import (
     ClusterFilterSelection,
     distinct_colors_for_file_ids,
@@ -763,8 +763,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         hide = getattr(qt_window, "hide", None)
         if not callable(hide):
             logger.warning(
-                "The macOS flatmap viewer could not be hidden safely; "
-                "leaving it open."
+                "The macOS flatmap viewer could not be hidden safely; leaving it open."
             )
             return False
         try:
@@ -797,7 +796,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         clear = getattr(layers, "clear", None)
         if callable(clear):
             try:
-                bind_context = getattr(flatmap_tab, "_make_display_context_current", None)
+                bind_context = getattr(
+                    flatmap_tab, "_make_display_context_current", None
+                )
                 if callable(bind_context):
                     bind_context(viewer)
                 clear()
@@ -826,9 +827,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         guards = getattr(self, "_flatmap_close_guards", None) or {}
         record = guards.get(id(viewer))
         managed = getattr(self, "_flatmap_viewers", ())
-        viewer_is_managed = viewer is getattr(
-            self, "_flatmap_viewer", None
-        ) or any(candidate is viewer for candidate in managed)
+        viewer_is_managed = viewer is getattr(self, "_flatmap_viewer", None) or any(
+            candidate is viewer for candidate in managed
+        )
         if not viewer_is_managed or record is None or record[0] is not qt_window:
             return False
         ignore = getattr(event, "ignore", None)
@@ -1050,6 +1051,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _on_neuron_viewer_destroyed(self, *_args) -> None:
         """Release all plugin-owned flatmap viewers during widget teardown."""
+        query = self.__dict__.get("_query_panel")
+        if query is not None and query.thread is not None:
+            query.cancel()
+            query.thread.quit()
+            query.thread.wait()
         editor = getattr(self, "_mask_editor", None)
         if editor is not None:
             editor.shutdown(wait=True)
@@ -1121,8 +1127,27 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         with startup_timing(logger, "neuron_viewer_setup_tab", tab="Regions"):
             regions_tab = QWidget()
-            tabs.addTab(regions_tab, "Regions")
-            self._setup_regions_tab(regions_tab)
+            tabs.addTab(regions_tab, "Query")
+            # Reuse the profile/report/reference controllers during the layout
+            # transition. Their old source-mode surface is never displayed.
+            self._region_controller_host = QWidget(self)
+            self._region_controller_host.hide()
+            self._setup_regions_tab(self._region_controller_host)
+            from .unified_query import UnifiedQueryWidget
+
+            query_layout = QVBoxLayout(regions_tab)
+            query_scroll = QScrollArea()
+            query_scroll.setWidgetResizable(True)
+            self._query_panel = UnifiedQueryWidget(self)
+            query_scroll.setWidget(self._query_panel)
+            query_layout.addWidget(query_scroll)
+            self._query_panel.layout().insertWidget(
+                4, self._compound_region_query._profile_status
+            )
+            self._query_panel.layout().insertWidget(
+                5, self._compound_region_query._profile_progress
+            )
+            self._query_panel.layout().addWidget(self._regions_status_label)
 
         with startup_timing(
             logger,
@@ -1189,6 +1214,10 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 self._on_cluster_colors_updated
             )
             tabs.addTab(self._analysis_tab, "Analysis")
+            regional_section = CollapsibleSection("Regional Analysis", expanded=False)
+            regional_section.content_layout().addWidget(self._region_report)
+            regional_section.content_layout().addWidget(self._regional_clustering)
+            self._analysis_tab.layout().addWidget(regional_section)
 
         with startup_timing(logger, "neuron_viewer_setup_tab", tab="Search"):
             from .search_tab import SearchTabWidget
@@ -1920,7 +1949,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._neuron_table.colors_changed.connect(self._apply_neuron_colors)
         self._neuron_table.visibility_changed.connect(self._apply_neuron_visibility)
         self._neuron_table.selection_changed.connect(self._highlight_selected_neurons)
-        self._neuron_table.set_heatmap_requested.connect(self._create_neuron_set_heatmap)
+        self._neuron_table.set_heatmap_requested.connect(
+            self._create_neuron_set_heatmap
+        )
         self._neuron_table.set_members_shown.connect(self._on_neuron_set_members_shown)
         state_changed = getattr(self._neuron_table, "state_changed", None)
         if state_changed is not None:
@@ -2034,9 +2065,6 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         )
         heatmap_btn_row.addWidget(self._remove_unselected_from_table_btn)
 
-        self._clear_table_btn = QPushButton("Clear Table")
-        self._clear_table_btn.clicked.connect(self._clear_neuron_table)
-        heatmap_btn_row.addWidget(self._clear_table_btn)
         heatmap_btn_row.addStretch()
         neurons_layout.addLayout(heatmap_btn_row)
 
@@ -2311,9 +2339,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._region_query_find_btn.setEnabled(False)
         query_btn_row.addWidget(self._region_query_find_btn)
         self._region_query_cancel_btn = QPushButton("Cancel Query")
-        self._region_query_cancel_btn.clicked.connect(
-            self._cancel_regional_query
-        )
+        self._region_query_cancel_btn.clicked.connect(self._cancel_regional_query)
         self._region_query_cancel_btn.setVisible(False)
         query_btn_row.addWidget(self._region_query_cancel_btn)
         layout.addLayout(query_btn_row)
@@ -2322,13 +2348,6 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._mask_query_progress.setRange(0, 100)
         self._mask_query_progress.setVisible(False)
         layout.addWidget(self._mask_query_progress)
-
-        clear_table_row = QHBoxLayout()
-        self._regions_clear_table_btn = QPushButton("Clear Table")
-        self._regions_clear_table_btn.clicked.connect(self._clear_neuron_table)
-        clear_table_row.addWidget(self._regions_clear_table_btn)
-        clear_table_row.addStretch()
-        layout.addLayout(clear_table_row)
 
         self._regions_status_label = QLabel("")
         self._regions_status_label.setWordWrap(True)
@@ -2355,9 +2374,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._regional_cluster_overlay,
         )
         self._regional_clustering.set_assignment_store(self._cluster_assignment_store)
-        self._regional_clustering.result_ready.connect(
-            self._on_regional_clusters_ready
-        )
+        self._regional_clustering.result_ready.connect(self._on_regional_clusters_ready)
         self._regional_clustering.cluster_selected.connect(
             self._select_regional_cluster
         )
@@ -2433,7 +2450,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         gamma_btn_row.addWidget(self._reset_heatmap_gamma_btn)
         sources_layout.addLayout(gamma_btn_row)
 
-        self._threshold_heatmaps_btn = QPushButton("Create Masks from Selected Heatmaps...")
+        self._threshold_heatmaps_btn = QPushButton(
+            "Create Masks from Selected Heatmaps..."
+        )
         self._threshold_heatmaps_btn.setToolTip(
             "Open Histogram mask creation with these heatmaps selected. "
             "Use Lower bound 1 without blurring to keep all overlap voxels."
@@ -2485,7 +2504,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         from .set_overlap import SetOverlapWidget
 
         self._set_overlap = SetOverlapWidget(
-            self._neuron_table, self._generated_mask_layers, self._current_atlas_name,
+            self._neuron_table,
+            self._generated_mask_layers,
+            self._current_atlas_name,
             intersection_mask_creator=self._add_set_intersection_mask,
         )
         self._neuron_table.state_changed.connect(self._set_overlap.refresh)
@@ -2819,7 +2840,33 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _setup_reference_tab(self, parent: QWidget) -> None:
         """Set up the reference layers tab."""
-        layout = QVBoxLayout(parent)
+        outer = QVBoxLayout(parent)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll)
+        content = QWidget()
+        scroll.setWidget(content)
+        layout = QVBoxLayout(content)
+        regions = QGroupBox("Reference Region Selection")
+        region_layout = QVBoxLayout(regions)
+        self._region_query_source_combo.removeItem(3)
+        self._region_query_source_combo.removeItem(2)
+        region_layout.addWidget(self._region_query_source_combo)
+        reference_stack = QStackedWidget()
+        reference_stack.addWidget(self._whole_parquet_region_selector)
+        reference_stack.addWidget(self._whole_parquet_custom_region_selector)
+        self._region_query_source_combo.currentIndexChanged.connect(
+            reference_stack.setCurrentIndex
+        )
+        for signal in (
+            self._region_query_source_combo.currentIndexChanged,
+            self._whole_parquet_region_selector.selection_changed,
+            self._whole_parquet_custom_region_selector.selection_changed,
+        ):
+            signal.connect(lambda *_: self._schedule_recipe_layer_save())
+        region_layout.addWidget(reference_stack)
+        layout.addWidget(regions)
+        layout.addWidget(self._region_appearance_section)
 
         # Template
         template_group = QGroupBox("Reference Template")
@@ -2937,7 +2984,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             return
         workflow.require_project()
         if workflow._pending:
-            raise ValueError("Finish the running project operation before changing source.")
+            raise ValueError(
+                "Finish the running project operation before changing source."
+            )
         before = self._neuron_table.export_state()
         previous_annotation_ref = workflow.annotation_ref
         old_source = str(self._db.parquet_path) if self._db is not None else None
@@ -2962,8 +3011,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         if workflow is not None and not workflow.suspended:
             workflow.require_project()
             if workflow._pending:
-                raise ValueError("Finish the running project operation before changing source.")
-            identity = self.__dict__.get("_verified_source_identity") or file_identity(filepath)
+                raise ValueError(
+                    "Finish the running project operation before changing source."
+                )
+            identity = self.__dict__.get("_verified_source_identity") or file_identity(
+                filepath
+            )
         filepath = str(filepath)
         new_db = NeuronDatabase(filepath)
         old_db = self._db
@@ -2983,6 +3036,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 ):
                     self._clear_recipe_layers()
                 self._neuron_table.populate([])
+                self._neuron_table.active_set_reference = None
         comparison_restorer = getattr(self, "_restore_comparison_board", None)
         if callable(comparison_restorer):
             comparison_restorer(None)
@@ -3039,7 +3093,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 for field in pq.read_schema(filepath)
             ]
             identity["neuron_count"] = int(stats["n_files"])
-            workflow.activate_source(identity, self._neuron_table.export_state())
+            workflow.activate_source(
+                identity,
+                self._neuron_table.export_state(),
+                source_annotations=self._saved_table_state.get("entries", ()),
+            )
             with workflow.restoring():
                 self._merge_recipe_set_catalog()
             self._update_recipe_gates()
@@ -3559,7 +3617,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             if getattr(layer, "name", None) != layer_name:
                 continue
             metadata = _layer_metadata(layer)
-            if metadata.get("heatmap_source") or metadata.get("mask_query_source") or metadata.get("mask_source"):
+            if (
+                metadata.get("heatmap_source")
+                or metadata.get("mask_query_source")
+                or metadata.get("mask_source")
+            ):
                 self.viewer.layers.remove(layer)
                 return
 
@@ -3898,6 +3960,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _apply_loaded_atlas(self, atlas, atlas_name: str) -> None:
         """Store a loaded atlas and refresh atlas-dependent UI."""
+        if hasattr(self, "_whole_parquet_region_selector"):
+            self._capture_reference_selection()
         self._atlas = atlas
         self._sync_conversion_resolution_to_atlas()
 
@@ -3933,6 +3997,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             set_compound_atlas(atlas)
             self._refresh_regional_profile_status()
         self._set_custom_region_hierarchy_for_atlas(atlas)
+        self._restore_reference_selection()
         appearance_editor = getattr(self, "_region_appearance_editor", None)
         if appearance_editor is not None:
             appearance_editor.set_atlas(atlas)
@@ -5096,7 +5161,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         table = getattr(self, "_neuron_table", None)
         setter = getattr(table, "set_heatmap_options", None)
         if callable(setter):
-            setter([(key, name, ids) for name, ids, key in self._manual_heatmap_combo_options()])
+            setter(
+                [
+                    (key, name, ids)
+                    for name, ids, key in self._manual_heatmap_combo_options()
+                ]
+            )
 
     def _on_manual_heatmap_selection_changed(self, _index=0):
         self._apply_neuron_table_filters()
@@ -5306,7 +5376,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
                 preview = napari.Viewer(title="Neuron Navigator Mask Editor")
                 editor = MaskEditorWidget(self, preview)
-                editor._dock = preview.window.add_dock_widget(editor, name="Mask Editor", area="right")
+                editor._dock = preview.window.add_dock_widget(
+                    editor, name="Mask Editor", area="right"
+                )
                 # napari gives dock contents a Maximum vertical policy. Let
                 # the active tool use the full dock height instead.
                 editor.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
@@ -6115,8 +6187,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         get_ids = getattr(self._mask_layer_selector, "get_selected_layer_ids", None)
         if callable(get_ids):
             identities = set(get_ids())
-            return [layer for layer in self._generated_mask_layers()
-                    if layer_identity(layer) in identities]
+            return [
+                layer
+                for layer in self._generated_mask_layers()
+                if layer_identity(layer) in identities
+            ]
         names = set(self._mask_layer_selector.get_selected_layer_names())
         if not names:
             return []
@@ -6164,7 +6239,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         masks = self._generated_mask_layers()
         if not masks:
-            label.setText("No mask layers are available. Load a TIF and click Use Active Layer as Mask.")
+            label.setText(
+                "No mask layers are available. Load a TIF and click Use Active Layer as Mask."
+            )
             return
 
         selected_layers = self._selected_mask_query_layers()
@@ -6180,20 +6257,28 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             label.setText(
                 "Imported mask: positive voxels are inside. Source neurons are not "
                 "recorded, so source-neuron exclusion cannot be applied."
-                if any(_layer_metadata(layer).get("mask_imported") for layer in selected_layers)
+                if any(
+                    _layer_metadata(layer).get("mask_imported")
+                    for layer in selected_layers
+                )
                 else "Selected mask layer(s) do not record source neurons."
             )
             return
 
         action = "excluded" if self._mask_source_exclusion_enabled() else "included"
-        incomplete = any(_layer_metadata(layer).get("source_provenance_complete") is False
-                         for layer in selected_layers)
+        incomplete = any(
+            _layer_metadata(layer).get("source_provenance_complete") is False
+            for layer in selected_layers
+        )
         label.setText(
             "Selected mask layer(s) were generated from "
             f"{len(source_file_ids)} unique source neuron(s); "
             f"source neurons will be {action}."
-            + (" Source provenance is incomplete; exclusions cover only known source neurons."
-               if incomplete else "")
+            + (
+                " Source provenance is incomplete; exclusions cover only known source neurons."
+                if incomplete
+                else ""
+            )
         )
 
     def _on_mask_layer_selection_changed(self, selected_names: list[str]) -> None:
@@ -6213,7 +6298,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         """Carry the Tools selection into the existing histogram mask controls."""
         layers = self._selected_heatmap_layers()
         if not layers:
-            self._tools_status_label.setText("Select at least one eligible heatmap layer.")
+            self._tools_status_label.setText(
+                "Select at least one eligible heatmap layer."
+            )
             return
         self._refresh_histogram_layer_list()
         self._select_histogram_layer_names([layer.name for layer in layers])
@@ -6409,8 +6496,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             from .mask_generation import start_histogram_masks
 
             try:
-                start_histogram_masks(self, selected_layers, lower_threshold, upper_threshold,
-                                      create_mode, self._mask_bounds_source)
+                start_histogram_masks(
+                    self,
+                    selected_layers,
+                    lower_threshold,
+                    upper_threshold,
+                    create_mode,
+                    self._mask_bounds_source,
+                )
             except (ValueError, RuntimeError) as exc:
                 self._histogram_status_label.setText(str(exc))
             return
@@ -6732,9 +6825,13 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             ),
             opacity=self._opacity_slider.value() / 100.0,
             visible=True,
-            colormap=DirectLabelColormap(color_dict={
-                None: (0.0, 0.0, 0.0, 0.0), 0: (0.0, 0.0, 0.0, 0.0), 1: rgba,
-            }),
+            colormap=DirectLabelColormap(
+                color_dict={
+                    None: (0.0, 0.0, 0.0, 0.0),
+                    0: (0.0, 0.0, 0.0, 0.0),
+                    1: rgba,
+                }
+            ),
             metadata={
                 "mask_query_source": True,
                 "mask_source": True,
@@ -6743,10 +6840,15 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 "mask_operation": "intersection",
                 "source_mask_layers": [source.name for source in source_layers],
                 "source_masks": provenance,
-                "source_heatmap_layers": sorted({
-                    name for source in source_layers
-                    for name in _layer_metadata(source).get("source_heatmap_layers", [])
-                }),
+                "source_heatmap_layers": sorted(
+                    {
+                        name
+                        for source in source_layers
+                        for name in _layer_metadata(source).get(
+                            "source_heatmap_layers", []
+                        )
+                    }
+                ),
                 "source_file_ids": source_file_ids,
                 "file_ids": source_file_ids,
                 "query_excluded_file_ids": source_file_ids,
@@ -6957,9 +7059,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         groups = self._active_custom_region_groups()
         region_ids = tuple(
             dict.fromkeys(
-                int(region_id)
-                for group in groups
-                for region_id in group.region_ids
+                int(region_id) for group in groups for region_id in group.region_ids
             )
         )
         if not region_ids or self._atlas is None:
@@ -6983,11 +7083,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             selection = getter() if callable(getter) else None
             if selection is None:
                 return []
-            return [
-                region.acronym
-                for region in selection.regions
-                if region.acronym
-            ]
+            return [region.acronym for region in selection.regions if region.acronym]
         selector = self._active_region_selector()
         if selector is None:
             return []
@@ -7413,9 +7509,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         result = {}
         for file_id in file_ids:
             value = (
-                getattr(entries.get(str(file_id)), field, "")
-                if field == "tags"
-                else ""
+                getattr(entries.get(str(file_id)), field, "") if field == "tags" else ""
             )
             result[str(file_id)] = (
                 "; ".join(value) if isinstance(value, (tuple, list)) else str(value)
@@ -7719,7 +7813,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 )
                 return
             proceed, scope_label, input_count = (
-                True, "current table", len(base_file_ids)
+                True,
+                "current table",
+                len(base_file_ids),
             )
         else:
             proceed, base_file_ids, scope_label, input_count = (
@@ -7748,9 +7844,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             "result_action": action,
             "annotation_text": annotation,
             "input_file_ids": (
-                None
-                if base_file_ids is None
-                else tuple(str(v) for v in base_file_ids)
+                None if base_file_ids is None else tuple(str(v) for v in base_file_ids)
             ),
             "preserve_existing": base_file_ids is not None,
             "scope_label": scope_label,
@@ -7768,8 +7862,16 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             scope=scope,
         )
         try:
-            capture_project_worker(self, worker, name="Compound region query",
-                                   metadata={"action": action, "annotation": annotation, "canonical": canonical})
+            capture_project_worker(
+                self,
+                worker,
+                name="Compound region query",
+                metadata={
+                    "action": action,
+                    "annotation": annotation,
+                    "canonical": canonical,
+                },
+            )
         except ValueError as exc:
             self._regions_status_label.setText(str(exc))
             return
@@ -7807,7 +7909,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             if cancel_button is not None:
                 cancel_button.setEnabled(False)
             self._regions_status_label.setText(
-                "Cancelling mask search..." if (snapshot or {}).get("kind") == "mask"
+                "Cancelling mask search..."
+                if (snapshot or {}).get("kind") == "mask"
                 else "Cancelling the compound regional query..."
             )
 
@@ -7821,10 +7924,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._set_regional_query_busy(False)
             return
         current_source = None if self._db is None else str(self._db.parquet_path)
-        if (
-            current_source != snapshot.get("source_path")
-            or self._atlas is not snapshot.get("atlas_object")
-        ):
+        if current_source != snapshot.get(
+            "source_path"
+        ) or self._atlas is not snapshot.get("atlas_object"):
             self._regions_status_label.setText(
                 "Discarded compound-query results because the loaded Parquet or "
                 "atlas changed while the query was running."
@@ -7897,19 +7999,16 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         """Report cancellation while preserving the current Data table."""
         fail_project_worker(self, message)
         text = str(message).strip() or "Compound regional query was cancelled."
-        self._regions_status_label.setText(
-            f"{text} The Data table was not changed."
-        )
+        self._regions_status_label.setText(f"{text} The Data table was not changed.")
         self._set_regional_query_busy(False)
 
     def _on_regional_query_error(self, message: str) -> None:
         fail_project_worker(self, message)
         snapshot = self._regional_query_snapshot or {}
         current_source = None if self._db is None else str(self._db.parquet_path)
-        if (
-            current_source != snapshot.get("source_path")
-            or self._atlas is not snapshot.get("atlas_object")
-        ):
+        if current_source != snapshot.get(
+            "source_path"
+        ) or self._atlas is not snapshot.get("atlas_object"):
             self._regions_status_label.setText(
                 "Discarded a compound-query failure because the loaded Parquet "
                 "or atlas changed while it was running."
@@ -8116,8 +8215,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 node_types,
                 soma_only,
             )
-            result = NeuronViewerWidget._execute_region_query(self, "region.custom", region_ids, soma_only,
-                                                base_file_ids, effective_node_types)
+            result = NeuronViewerWidget._execute_region_query(
+                self,
+                "region.custom",
+                region_ids,
+                soma_only,
+                base_file_ids,
+                effective_node_types,
+            )
             membership = NodeTypeSelectorComboBox.query_text(effective_node_types)
             scope_suffix = self._query_scope_status_suffix(
                 scope_label,
@@ -8178,8 +8283,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                 node_types,
                 soma_only,
             )
-            result = NeuronViewerWidget._execute_region_query(self, "region.atlas", acronyms, soma_only,
-                                                base_file_ids, effective_node_types)
+            result = NeuronViewerWidget._execute_region_query(
+                self,
+                "region.atlas",
+                acronyms,
+                soma_only,
+                base_file_ids,
+                effective_node_types,
+            )
             membership = NodeTypeSelectorComboBox.query_text(effective_node_types)
             include_children = False
             include_children_enabled = getattr(
@@ -8287,18 +8398,32 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             exclude_file_ids=snapshot["exclude_file_ids"],
             node_types=snapshot["node_types"],
         )
-        capture_project_worker(self, worker, name="Mask region query",
-                               metadata={"mask_names": snapshot["names"]})
+        capture_project_worker(
+            self,
+            worker,
+            name="Mask region query",
+            metadata={"mask_names": snapshot["names"]},
+        )
         worker.moveToThread(thread)
         self._regional_query_thread, self._regional_query_worker = thread, worker
         self._regional_query_snapshot = snapshot
         snapshot["mask_connections"] = []
         for layer in snapshot["layers"]:
-            for name in ("data", "paint", "scale", "translate", "rotate", "shear", "affine"):
+            for name in (
+                "data",
+                "paint",
+                "scale",
+                "translate",
+                "rotate",
+                "shear",
+                "affine",
+            ):
                 signal = getattr(getattr(layer, "events", None), name, None)
                 if signal is not None and callable(getattr(signal, "connect", None)):
                     signal.connect(self._on_mask_source_data_changed)
-                    snapshot["mask_connections"].append((signal, self._on_mask_source_data_changed))
+                    snapshot["mask_connections"].append(
+                        (signal, self._on_mask_source_data_changed)
+                    )
         thread.started.connect(worker.run)
         worker.progress.connect(self._on_mask_query_progress)
         worker.finished.connect(self._on_mask_query_finished)
@@ -8407,6 +8532,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._regional_query_thread.wait(5000)
 
     def closeEvent(self, event):
+        query_panel = getattr(self, "_query_panel", None)
+        if query_panel is not None and query_panel.thread is not None:
+            query_panel.cancel()
+            query_panel.thread.finished.connect(self.close)
+            event.ignore()
+            return
         histogram_worker = getattr(self, "_histogram_mask_worker", None)
         if histogram_worker is not None:
             histogram_worker.cancelled.set()
@@ -8433,23 +8564,82 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _execute_region_query(self, kind, regions, soma_only, file_ids, node_types):
         workflow = self.__dict__.get("_workflow")
-        method = self._db.get_neurons_by_region if kind == "region.atlas" else self._db.get_neurons_by_region_id
+        method = (
+            self._db.get_neurons_by_region
+            if kind == "region.atlas"
+            else self._db.get_neurons_by_region_id
+        )
         if workflow is None:
-            result = method(regions, soma_only=soma_only, file_ids=file_ids, node_types=node_types)
+            result = method(
+                regions, soma_only=soma_only, file_ids=file_ids, node_types=node_types
+            )
             self._populate_neuron_table(result, preserve_existing=file_ids is not None)
             return result
-        parameters = {"regions": regions, "soma_only": soma_only,
-                      "file_ids": file_ids, "node_types": node_types,
-                      "atlas": atlas_description(self._atlas)}
+        from ..analysis.compound_query import execute_compound_query
+        from ..annotation_store import AnnotationStore
+        from ..neuron_query import NeuronQuery, QueryGroup, RegionNodeCondition
+        from .set_name import request_set_name
+
+        name = request_set_name(self, workflow)
+        if name is None:
+            raise ValueError("Set generation cancelled.")
+
         if kind == "region.atlas":
-            selector = self._active_region_selector()
-            if selector is not None:
-                parameters["selected_region_ids"] = selector.get_selected_ids(include_children=False)
-                parameters["include_descendants"] = selector.include_children_enabled()
-        with workflow.change(kind, parameters):
-            result = method(regions, soma_only=soma_only, file_ids=file_ids, node_types=node_types)
-            self._populate_neuron_table(result, preserve_existing=file_ids is not None)
-        return result
+            wanted = set(regions)
+            if self._db.has_column("region_id"):
+                placeholders = ",".join("?" for _ in wanted)
+                ids = (
+                    tuple(
+                        int(row[0])
+                        for row in self._db.conn.execute(
+                            f"SELECT DISTINCT region_id FROM neurons WHERE region_acronym IN ({placeholders}) AND region_id IS NOT NULL",
+                            sorted(wanted),
+                        ).fetchall()
+                    )
+                    if wanted
+                    else ()
+                )
+            else:
+                ids = (
+                    tuple(
+                        int(identity)
+                        for identity, value in self._atlas.structures.items()
+                        if value.get("acronym") in wanted
+                    )
+                    if self._atlas
+                    else ()
+                )
+            acronyms = tuple(regions)
+        else:
+            ids, acronyms = tuple(regions), ()
+        condition = RegionNodeCondition(
+            ids,
+            node_types if node_types is not None else (1,) if soma_only else None,
+            origin="atlas" if kind == "region.atlas" else "custom",
+            region_acronyms=acronyms,
+        )
+        request = workflow.capture_query_request(
+            NeuronQuery(QueryGroup("all", (condition,))),
+            selected_set=file_ids is not None,
+            name=name,
+        )
+        operation = workflow.begin_query_set(request)
+        try:
+            result = execute_compound_query(
+                self._db,
+                request,
+                annotations=AnnotationStore(workflow.store).entries(
+                    request.annotation_ref
+                ),
+                assignments=self._cluster_assignment_store,
+                sets=workflow.saved_sets(),
+            )
+            item = workflow.publish_query_set(request, result, operation_id=operation)
+            workflow.select_saved_set(item)
+            return result.rows
+        except Exception as exc:
+            workflow.fail(operation, str(exc))
+            raise
 
     def _current_table_file_ids_in_scene(self) -> list[object]:
         """Return the subset of current table IDs that are rendered in the scene."""
@@ -8524,9 +8714,15 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         metadata_setter = getattr(self._neuron_table, "set_query_metadata", None)
         if callable(metadata_setter):
-            metadata_fields = [name for name in ("neuron_id", "subject") if name in result.columns]
-            metadata_setter({str(row["file_id"]): {name: row[name] for name in metadata_fields}
-                             for row in result[["file_id", *metadata_fields]].to_dict("records")})
+            metadata_fields = [
+                name for name in ("neuron_id", "subject") if name in result.columns
+            ]
+            metadata_setter(
+                {
+                    str(row["file_id"]): {name: row[name] for name in metadata_fields}
+                    for row in result[["file_id", *metadata_fields]].to_dict("records")
+                }
+            )
 
         saved_state_applier = getattr(self, "_apply_saved_table_state_to_table", None)
         if callable(saved_state_applier):
@@ -8570,12 +8766,28 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         value = json_value(request)
         recipe = value.get("source_recipe")
         store = self._workflow.store
-        known = store is not None and isinstance(recipe, Mapping) and recipe.get("project_id") == store.project_id and recipe.get("source_id") == store.data["active_source"] and recipe.get("operation_id") in store.data["operations"]
+        known = (
+            store is not None
+            and isinstance(recipe, Mapping)
+            and recipe.get("project_id") == store.project_id
+            and recipe.get("source_id") == store.data["active_source"]
+            and recipe.get("operation_id") in store.data["operations"]
+        )
         if not known:
             value["source_recipe"] = None
-        return {"origin": {"kind": "search", "request": value, "imported_recipe": recipe if not known else None}, "history_incomplete": not known}
+        return {
+            "origin": {
+                "kind": "search",
+                "request": value,
+                "imported_recipe": recipe if not known else None,
+            },
+            "history_incomplete": not known,
+        }
 
-    @project_change("annotations.search", lambda self, request: self._search_annotation_origin(request))
+    @project_change(
+        "annotations.search",
+        lambda self, request: self._search_annotation_origin(request),
+    )
     def _annotate_search_in_table(self, request) -> None:
         """Append and annotate one completed Search cohort transactionally."""
         from .neuron_table import NeuronMetadataUpdate
@@ -8608,7 +8820,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             if file_id in updates:
                 continue
             updates[file_id] = NeuronMetadataUpdate(
-                tags=(*request.filter_tags, "Search role: result", f"Search rank: {rank}"),
+                tags=(
+                    *request.filter_tags,
+                    "Search role: result",
+                    f"Search rank: {rank}",
+                ),
                 replace_tag_prefix="Search ",
             )
         metadata_summary = self._neuron_table.apply_metadata_updates(updates)
@@ -8795,9 +9011,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             "heatmap_creation_mode": "search_distance",
             "search_heatmap_voxel_mode": request.voxel_mode,
             "search_heatmap_voxel_mode_label": mode_label,
-            "search_filters_applied_to_volume": (
-                request.voxel_mode == "scored_voxels"
-            ),
+            "search_filters_applied_to_volume": (request.voxel_mode == "scored_voxels"),
             "search_role": spec.role,
             "search_rank": int(spec.rank),
             "pearson_distance": spec.pearson_distance,
@@ -8876,7 +9090,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             return
         applier = getattr(self._neuron_table, "apply_state", None)
         if callable(applier):
-            applier(table_state, preserve_membership=True, restore_query=not getattr(self, "_saved_query_restored", False))
+            applier(
+                table_state,
+                preserve_membership=True,
+                restore_query=not getattr(self, "_saved_query_restored", False),
+            )
             self._saved_query_restored = True
             self._refresh_cluster_assignment_controls()
             self._apply_active_cluster_assignment()
@@ -8893,9 +9111,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         if ids == frozenset(map(str, table.file_ids())):
             return ClusterFilterSelection()
         labels = {assignment.label_for(fid) for fid in ids}
-        return ClusterFilterSelection(frozenset(v for v in labels if v is not None),
-                                      include_unclustered=None in labels,
-                                      match_none=not ids)
+        return ClusterFilterSelection(
+            frozenset(v for v in labels if v is not None),
+            include_unclustered=None in labels,
+            match_none=not ids,
+        )
 
     def _refresh_cluster_assignment_controls(self) -> None:
         """Refresh the named assignment selector and management buttons."""
@@ -9049,7 +9269,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
     def _update_cluster_query_actions(self):
         table = self._neuron_table
         valid = not table.query_controller.error
-        has_filter = valid and bool(table.displayed_file_ids()) and not self._selected_cluster_filter().is_all
+        has_filter = (
+            valid
+            and bool(table.displayed_file_ids())
+            and not self._selected_cluster_filter().is_all
+        )
         for name in ("_hide_others_btn", "_recolor_cluster_btn"):
             button = getattr(self, name, None)
             if button is not None:
@@ -9127,6 +9351,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _remove_selected_from_table(self) -> None:
         """Remove selected neurons from the table while keeping the scene intact."""
+        flow = self.__dict__.get("_workflow")
+        if flow and flow.store:
+            self._commit_manual_table_edit(
+                self._neuron_table.get_selected_file_ids(), "remove"
+            )
+            return
         selected_file_ids = self._neuron_table.get_selected_file_ids()
         if not selected_file_ids:
             self._render_status_label.setText(
@@ -9151,6 +9381,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _remove_unselected_from_table(self) -> None:
         """Keep selected neurons in the table and remove all other rows."""
+        flow = self.__dict__.get("_workflow")
+        if flow and flow.store:
+            self._commit_manual_table_edit(
+                self._neuron_table.get_selected_file_ids(), "retain"
+            )
+            return
         selected_file_ids = self._neuron_table.get_selected_file_ids()
         if not selected_file_ids:
             self._render_status_label.setText(
@@ -9187,6 +9423,32 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         )
         self._render_status_label.setText(message)
         self._regions_status_label.setText(message)
+
+    def _commit_manual_table_edit(self, file_ids, operation):
+        try:
+            if not file_ids:
+                raise ValueError("Select at least one neuron row first.")
+            flow = self._workflow
+            parent = flow.active_set()
+            if parent is None:
+                raise ValueError("Select a saved set first.")
+            from .set_name import request_set_name
+
+            name = request_set_name(self, flow)
+            if name is None:
+                return
+            self._cache_scene_display_state(self._current_table_file_ids_in_scene())
+            result = flow.edit_set_members(
+                parent, file_ids, operation=operation, name=name
+            )
+            flow.select_saved_set(result)
+            self._discard_scene_display_state(self._current_table_file_ids())
+            self._sync_after_neuron_table_membership_change()
+            self._render_status_label.setText(
+                f"Saved child set {result.name}: {len(result.members):,} neurons."
+            )
+        except ValueError as exc:
+            self._render_status_label.setText(str(exc))
 
     def _clear_neuron_table(self) -> None:
         """Clear the neuron table while leaving rendered scene layers in place."""
@@ -9261,13 +9523,15 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._neuron_table._sets_panel.status.setText(
             f"Building heatmap for {snapshot['name']!r}; progress is shown in Data."
         )
-        self._start_selected_neuron_heatmap_requests([
-            _SelectedNeuronHeatmapRequest(
-                file_ids=tuple(snapshot["file_ids"]),
-                creation_mode=_SELECTED_HEATMAP_MODE_SINGLE,
-                neuron_set=snapshot,
-            )
-        ])
+        self._start_selected_neuron_heatmap_requests(
+            [
+                _SelectedNeuronHeatmapRequest(
+                    file_ids=tuple(snapshot["file_ids"]),
+                    creation_mode=_SELECTED_HEATMAP_MODE_SINGLE,
+                    neuron_set=snapshot,
+                )
+            ]
+        )
 
     @staticmethod
     def _individual_heatmap_estimated_bytes(
@@ -9561,7 +9825,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             file_ids,
             creation_mode=request.creation_mode,
             color=request.color,
-            **({"neuron_set": request.neuron_set} if getattr(request, "neuron_set", None) else {}),
+            **(
+                {"neuron_set": request.neuron_set}
+                if getattr(request, "neuron_set", None)
+                else {}
+            ),
         )
         completed = getattr(self, "_selected_heatmap_completed_requests", None)
         if completed is not None:
@@ -10098,7 +10366,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             # clouds, including after recoloring or rebuilding the scene.
             scene_modes = getattr(self, "_scene_render_modes", {})
             traces_only_ids = {
-                fid for fid, mode in scene_modes.items() if mode == _SCENE_RENDER_MODE_TRACES
+                fid
+                for fid, mode in scene_modes.items()
+                if mode == _SCENE_RENDER_MODE_TRACES
             }
             point_file_ids = meta.get("file_ids_per_point", [])
             if traces_only_ids and len(point_file_ids) == len(point_types):
@@ -10399,7 +10669,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                     scene_state.clear()
             else:
                 remaining_mode = (
-                    _SCENE_RENDER_MODE_SOMA if clear_traces else _SCENE_RENDER_MODE_TRACES
+                    _SCENE_RENDER_MODE_SOMA
+                    if clear_traces
+                    else _SCENE_RENDER_MODE_TRACES
                 )
                 for file_id, mode in list(self._scene_render_modes.items()):
                     if mode == _SCENE_RENDER_MODE_FULL:

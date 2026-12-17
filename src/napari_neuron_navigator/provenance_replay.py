@@ -18,6 +18,7 @@ from .neuron_provenance import (
 )
 
 WORKERS = {
+    "CompoundQueryWorker",
     "SearchWorker",
     "CorrelationWorker",
     "SomaClusterWorker",
@@ -28,6 +29,8 @@ WORKERS = {
     "MaskQueryWorker",
 }
 VALUE_MODULES = {
+    "napari_neuron_navigator.analysis.compound_query",
+    "napari_neuron_navigator.neuron_query",
     "napari_neuron_navigator.analysis.search",
     "napari_neuron_navigator.analysis.clustering",
     "napari_neuron_navigator.analysis.regional_clustering",
@@ -150,7 +153,7 @@ def worker_specification(worker, store):
             raise ProvenanceError(f"Missing recipe input: {name}.{key}")
         if key == "atlas":
             inputs[key] = {"$atlas": atlas_description(value)}
-        elif key == "sidecar_path":
+        elif key == "sidecar_path" and value is not None:
             inputs[key] = {"$external": file_identity(value)}
         else:
             inputs[key] = encode_input(value, store)
@@ -243,6 +246,19 @@ class ReplayBackend:
         if inputs is None:
             inputs = self.worker_inputs(spec)
 
+        if spec["class"] == "CompoundQueryWorker":
+            from .analysis.compound_query import CompoundQueryRequest
+
+            request = self.reconstructed_query_request(
+                CompoundQueryRequest.from_state(inputs["request"])
+            )
+            inputs = {
+                **inputs,
+                "request": request.to_state(),
+                "set_state": request.bindings.get("sets"),
+                "assignment_state": request.bindings.get("assignments"),
+            }
+
         worker = getattr(workers, spec["class"])(**inputs)
         results, errors = [], []
         worker.finished.connect(lambda *args: results.append(args[-1]))
@@ -311,9 +327,20 @@ class ReplayBackend:
         )
         actual = list(map(str, rows["file_id"]))
         if operation["kind"] == "search.run" and actual != operation.get(
-            "result_file_ids"
+            "result_ranked_file_ids", operation.get("result_file_ids")
         ):
             raise ProvenanceError("Search ranking membership changed during rebuild.")
+        if (
+            operation["kind"] == "search.run"
+            and "search_reference_file_ids" in operation
+        ):
+            if tuple(map(str, result.reference_file_ids)) != tuple(
+                operation["search_reference_file_ids"]
+            ):
+                raise ProvenanceError(
+                    "Search reference membership changed during rebuild."
+                )
+            actual = sorted(set(actual) | set(operation["search_reference_file_ids"]))
         if operation.get("result_file_ids") is None or set(actual) != set(
             operation["result_file_ids"]
         ):

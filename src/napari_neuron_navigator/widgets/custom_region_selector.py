@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
-    QHeaderView,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -241,6 +241,20 @@ class CustomRegionSelectorWidget(QWidget):
             if item.checkState(0) == Qt.Checked
         )
 
+    def set_selected_region_ids(self, region_ids):
+        """Copy exact terminal IDs without sharing a mutable selection."""
+        selected = set(map(int, region_ids))
+        self._tree.blockSignals(True)
+        try:
+            for identity, item in self._terminal_items_by_id.items():
+                item.setCheckState(
+                    0, Qt.Checked if identity in selected else Qt.Unchecked
+                )
+        finally:
+            self._tree.blockSignals(False)
+        self._update_selection_label()
+        self._emit_selection_changed()
+
     def get_selected_region_groups(
         self,
     ) -> tuple[CustomRegionSelectionGroup, ...]:
@@ -255,8 +269,7 @@ class CustomRegionSelectorWidget(QWidget):
             selected_leaves = tuple(
                 leaf
                 for leaf in group_node.children
-                if leaf.region_id is not None
-                and int(leaf.region_id) in selected_ids
+                if leaf.region_id is not None and int(leaf.region_id) in selected_ids
             )
             if not selected_leaves:
                 continue

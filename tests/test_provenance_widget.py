@@ -26,6 +26,15 @@ def wait_task(app, owner):
 @pytest.fixture
 def owner(qt_app, viewer_model, monkeypatch):
     from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
+    from napari_neuron_navigator.widgets.set_name import SetNameDialog
+
+    def name_child(dialog):
+        dialog.name_edit.setText(
+            f"Fixture child {len(dialog.workflow.saved_sets().sets()) + 1}"
+        )
+        return dialog.Accepted
+
+    monkeypatch.setattr(SetNameDialog, "exec", name_child)
 
     monkeypatch.setattr(
         NeuronViewerWidget, "_start_cached_template_autoload", lambda *_: None
@@ -58,6 +67,36 @@ def write_source(path):
     frame.to_parquet(path, index=False)
 
 
+def create_population(owner, file_ids=None):
+    """Establish explicit saved inputs instead of an unbound working table."""
+    from napari_neuron_navigator.analysis.compound_query import execute_compound_query
+    from napari_neuron_navigator.annotation_store import AnnotationStore
+    from napari_neuron_navigator.db import NeuronDatabase
+
+    flow = owner._workflow
+    query = (
+        NeuronQuery()
+        if file_ids is None
+        else NeuronQuery(
+            QueryGroup("all", (QueryCondition("files", "in", tuple(file_ids)),))
+        )
+    )
+    request = flow.capture_query_request(
+        query, name=f"Fixture set {len(flow.saved_sets().sets()) + 1}"
+    )
+    with NeuronDatabase(flow.store.data["sources"][request.source_id]["path"]) as db:
+        result = execute_compound_query(
+            db,
+            request,
+            annotations=AnnotationStore(flow.store).entries(request.annotation_ref),
+            assignments=owner._cluster_assignment_store,
+            sets=flow.saved_sets(),
+        )
+    item = flow.publish_query_set(request, result)
+    flow.select_saved_set(item)
+    return item
+
+
 def test_startup_cancellation_and_programmatic_gate(owner, tmp_path, monkeypatch):
     from qtpy.QtWidgets import QFileDialog
 
@@ -73,7 +112,9 @@ def test_startup_cancellation_and_programmatic_gate(owner, tmp_path, monkeypatch
     assert "project folder" in owner._recipe_status.text()
 
 
-def test_set_recipe_rebuild_restore_and_reopen(owner, qt_app, profile_atlas, tmp_path):
+def test_set_recipe_rebuild_restore_and_reopen(
+    owner, qt_app, profile_atlas, tmp_path, monkeypatch
+):
     from napari_neuron_navigator.workers import SomaClusterWorker
 
     profile_atlas = SimpleNamespace(
@@ -92,6 +133,7 @@ def test_set_recipe_rebuild_restore_and_reopen(owner, qt_app, profile_atlas, tmp
     owner._atlas = profile_atlas
     owner._execute_region_query("region.atlas", ["MOs"], True, None, (1,))
     flow, table = owner._workflow, owner._neuron_table
+    parent = flow.active_set()
     assert len(table.file_ids()) == 4
     worker = SomaClusterWorker(
         str(source), profile_atlas, None, file_ids=table.file_ids(), n_clusters=2
@@ -127,17 +169,18 @@ def test_set_recipe_rebuild_restore_and_reopen(owner, qt_app, profile_atlas, tmp
     panel = table._sets_panel
     panel.name_edit.setText("Soma subset")
     panel.create_set()
-    item = table.neuron_sets.sets()[0]
+    item = flow.active_set()
     assert item.members == expected
     original_recipe = item.recipe.copy()
     table.clear_query()
-    table.populate(["s3/shared"])
+    flow.select_saved_set(parent)
+    monkeypatch.setattr(owner, "_confirm_historical_regeneration", lambda _: True)
     owner._recall_recipe_set(item, rebuild=True)
     wait_task(qt_app, owner)
     assert tuple(sorted(table.displayed_file_ids())) == expected, (
         owner._recipe_status.text()
     )
-    assert len(table.file_ids()) == 4
+    assert len(table.file_ids()) == len(expected)
     assert table.neuron_sets.get(item.set_id).recipe == original_recipe
     owner._checkpoint_recipe_project()
     assert not list(folder.rglob("*.parquet"))
@@ -155,26 +198,31 @@ def test_set_recipe_rebuild_restore_and_reopen(owner, qt_app, profile_atlas, tmp
         RecipeReplay(owner._workflow.store, atlas=profile_atlas).recall(
             {**original_recipe, "members": list(expected)}
         )["data_query"]
-        == query.to_state()
+        == NeuronQuery().to_state()
     )
     np.testing.assert_array_equal(result.labels, results[0].labels)
 
 
-def test_saved_revision_stays_pinned_after_update(owner, recipe_project):
+def test_create_new_set_preserves_parent_and_prior_result(owner, recipe_project):
     recipe_project(owner)
     table = owner._neuron_table
-    table.populate(["subject-a/shared", "subject-b/shared"])
+    parent = create_population(owner, ["subject-a/shared", "subject-b/shared"])
     table.set_query(NeuronQuery(text="subject-a", search_field="file_id"))
     panel = table._sets_panel
     panel.name_edit.setText("Versioned")
     panel.create_set()
-    item = table.neuron_sets.sets()[0]
+    item = owner._workflow.active_set()
+    owner._workflow.select_saved_set(parent)
     table.set_query(NeuronQuery(text="subject-b", search_field="file_id"))
-    panel._save(item.set_id)
-    updated = table.neuron_sets.get(item.set_id)
+    panel.name_edit.setText("Versioned second result")
+    panel.create_set()
+    updated = owner._workflow.active_set()
     assert updated.members == ("subject-b/shared",)
-    assert updated.revisions[0]["members"] == ["subject-a/shared"]
-    assert updated.revisions[0]["recipe"] == item.recipe
+    assert updated.set_id != item.set_id
+    assert owner._workflow.saved_sets().get(item.set_id).members == (
+        "subject-a/shared",
+    )
+    assert not updated.revisions
 
 
 def test_set_save_flushes_search_typing_and_preserves_latest_catalog(
@@ -182,19 +230,21 @@ def test_set_save_flushes_search_typing_and_preserves_latest_catalog(
 ):
     recipe_project(owner)
     table = owner._neuron_table
-    table.populate(["subject-a/shared", "subject-b/shared"])
+    parent = create_population(owner, ["subject-a/shared", "subject-b/shared"])
     table.query_editor.search.setText("subject-a")
     assert table.query_editor.timer.isActive()
     panel = table._sets_panel
     panel.name_edit.setText("Typed query")
     panel.create_set()
-    item = table.neuron_sets.sets()[0]
+    item = owner._workflow.active_set()
     assert item.members == ("subject-a/shared",)
     old = RecipeReplay(owner._workflow.store).recall(item.recipe)
+    owner._workflow.select_saved_set(parent)
     table.set_query(NeuronQuery(text="subject-b"))
-    panel._save(item.set_id)
-    latest = table.neuron_sets.get(item.set_id)
-    owner._workflow.restore_verified(old, item.recipe)
+    panel.name_edit.setText("Typed second query")
+    panel.create_set()
+    latest = owner._workflow.active_set()
+    owner._workflow.select_saved_set(item)
     panel.name_edit.setText("Another set")
     panel.create_set()
     catalog = {
@@ -202,4 +252,5 @@ def test_set_save_flushes_search_typing_and_preserves_latest_catalog(
         for item in owner._workflow.store.data["saved_sets"]["sets"]
     }
     assert catalog[latest.set_id]["members"] == ["subject-b/shared"]
-    assert len(catalog) == 2
+    assert len(catalog) == 4
+    assert old["active_set"]["set_id"] == item.set_id
