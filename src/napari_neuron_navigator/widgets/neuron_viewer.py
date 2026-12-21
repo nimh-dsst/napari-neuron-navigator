@@ -96,7 +96,6 @@ from ..point_import import (
 from ..project_io import (
     PROJECT_SUFFIX,
     ProjectBundle,
-    export_enhanced_neuron_parquet,
     is_recognized_project_bundle,
     load_project_bundle,
     read_enhanced_parquet_metadata,
@@ -111,6 +110,7 @@ from ..provenance_workflow import (
 )
 from ..region import RESOLUTIONS
 from ..region_appearance import RegionAppearanceStore
+from ..startup_settings import ATLAS_OPTIONS as _ATLAS_OPTIONS
 from ..swc import NodeType
 from .analysis_tab import AnalysisTabWidget
 from .collapsible_section import CollapsibleSection
@@ -251,12 +251,6 @@ _REFERENCE_ACTION_TEMPLATE = "template"
 _REFERENCE_ACTION_OUTLINE = "outline"
 _REFERENCE_ACTION_MESHES = "meshes"
 _REFERENCE_ACTION_SEGMENTATION = "segmentation"
-_ATLAS_OPTIONS = (
-    "allen_mouse_10um",
-    "allen_mouse_25um",
-    "allen_mouse_50um",
-    "allen_mouse_100um",
-)
 _ATLAS_REFERENCE_PROMPT = (
     "Atlas loaded. Go to the Reference tab to show the template, outline, "
     "or selected region meshes."
@@ -1763,72 +1757,6 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         layout.addWidget(convert_section)
 
-        # File selection
-        file_section = CollapsibleSection("SWC Parquet Data")
-        file_layout = file_section.content_layout()
-
-        file_row = QHBoxLayout()
-        self._file_label = QLabel("No file loaded")
-        self._file_label.setWordWrap(True)
-        file_row.addWidget(self._file_label)
-
-        load_btn = QPushButton("Load...")
-        self._source_load_btn = load_btn
-        load_btn.clicked.connect(self._load_parquet)
-        file_row.addWidget(load_btn)
-        file_layout.addLayout(file_row)
-
-        project_io_row = QHBoxLayout()
-        self._save_project_btn = QPushButton("Save Project")
-        self._save_project_btn.setEnabled(False)
-        self._save_project_btn.setToolTip(
-            "Load or create a Neuron Navigator project before saving in place."
-        )
-        self._save_project_btn.clicked.connect(self._save_current_project)
-        project_io_row.addWidget(self._save_project_btn)
-
-        self._save_project_as_btn = QPushButton("Save Project As...")
-        self._save_project_as_btn.clicked.connect(self._save_project_as_dialog)
-        project_io_row.addWidget(self._save_project_as_btn)
-
-        self._load_project_btn = QPushButton("Load Project...")
-        self._load_project_btn.clicked.connect(self._load_project_bundle_dialog)
-        project_io_row.addWidget(self._load_project_btn)
-
-        self._export_enhanced_parquet_btn = QPushButton("Export Enhanced Parquet...")
-        self._export_enhanced_parquet_btn.clicked.connect(
-            self._export_enhanced_parquet_dialog
-        )
-        project_io_row.addWidget(self._export_enhanced_parquet_btn)
-        file_layout.addLayout(project_io_row)
-
-        self._project_io_note_label = QLabel(
-            "Project changes and set recipes save automatically. The source "
-            "Parquet stays in its original location; this folder stores a verified "
-            "reference to it. Enhanced Parquet is a separate data export."
-        )
-        self._project_io_note_label.setWordWrap(True)
-        self._project_io_note_label.setStyleSheet("color: #cc7700; font-style: italic;")
-        file_layout.addWidget(self._project_io_note_label)
-
-        self._project_progress = QProgressBar()
-        self._project_progress.setVisible(False)
-        file_layout.addWidget(self._project_progress)
-
-        self._project_status_label = QLabel("")
-        self._project_status_label.setWordWrap(True)
-        file_layout.addWidget(self._project_status_label)
-
-        # Stats
-        self._stats_label = QLabel("")
-        file_layout.addWidget(self._stats_label)
-
-        self._flatmap_transform_status_label = QLabel("")
-        self._flatmap_transform_status_label.setWordWrap(True)
-        file_layout.addWidget(self._flatmap_transform_status_label)
-
-        layout.addWidget(file_section)
-
         # Atlas selection
         atlas_section = CollapsibleSection("Atlas")
         atlas_layout = atlas_section.content_layout()
@@ -3105,6 +3033,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
     def _load_flatmap_transform_status(self, filepath: str | Path) -> str:
         """Display whether the loaded parquet has reusable flatmap/depth columns."""
         label = getattr(self, "_flatmap_transform_status_label", None)
+        if label is not None and hasattr(label, "setToolTip"):
+            label.setToolTip("")
         try:
             info = read_flatmap_parquet_transform_info(filepath)
         except Exception:
@@ -3125,13 +3055,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         if info.has_full_transform:
             if int(getattr(info, "format_version", 0) or 0) >= 3:
-                message = (
-                    "Loaded version-3 Parquet contains bilateral shaped, square, "
-                    "and depth transform columns "
-                    f"(lookup set {getattr(info, 'lookup_set_id', None)}). "
-                    "The Flatmap tab uses them by default; NRRD conversion only "
-                    "runs when Recompute from NRRDs is selected explicitly."
-                )
+                message = "Version 3 · Shaped and square flatmaps ready with depth."
+                if label is not None:
+                    label.setToolTip(
+                        f"Lookup set {info.lookup_set_id}. The Flatmap tab uses the "
+                        "stored coordinates unless you select Recompute from NRRDs."
+                    )
             else:
                 message = (
                     f"Loaded Parquet contains {transform_text} transform columns. "
@@ -3471,46 +3400,6 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             return
 
         message = f"Loaded project bundle: {Path(directory).name}"
-        self._regions_status_label.setText(message)
-        show_info(message)
-
-    def _export_enhanced_parquet_dialog(self) -> None:
-        """Prompt for and export the loaded neuron parquet with table metadata."""
-        if self._db is None:
-            message = "Load a neuron Parquet before exporting enhanced Parquet."
-            self._regions_status_label.setText(message)
-            show_warning(message)
-            return
-
-        default_name = f"{Path(self._db.parquet_path).stem}_enhanced.parquet"
-        output_path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export Enhanced Neuron Parquet",
-            default_name,
-            "Parquet Files (*.parquet);;All Files (*)",
-        )
-        if not output_path:
-            return
-
-        try:
-            saved = export_enhanced_neuron_parquet(
-                self._db.parquet_path,
-                output_path,
-                table_state=self._current_table_state(),
-                metadata={
-                    "atlas_name": self._current_atlas_name(),
-                    "analysis": self._analysis_project_metadata(),
-                },
-            )
-        except Exception as exc:
-            logger.error("Failed to export enhanced parquet: %s", exc)
-            self._regions_status_label.setText(
-                f"Failed to export enhanced Parquet: {exc}"
-            )
-            show_warning(f"Failed to export enhanced Parquet: {exc}")
-            return
-
-        message = f"Exported enhanced Parquet: {saved.name}"
         self._regions_status_label.setText(message)
         show_info(message)
 
@@ -7420,11 +7309,16 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             button.setEnabled(enabled)
 
     def _regional_profile_sidecar_path(self) -> Path | None:
-        """Return the default sidecar path for the loaded node Parquet."""
+        """Only the configured neuron Parquet may use its external profile."""
         if self._db is None:
             return None
         from ..analysis.region_profile import default_region_profile_path
 
+        settings = self.__dict__.get("_startup_settings")
+        if settings:
+            profile = settings.profile_for(self._db.parquet_path)
+            if profile is not None:
+                return profile
         return default_region_profile_path(self._db.parquet_path)
 
     def _region_report_cohort_file_ids(self, scope: str) -> list[object]:
@@ -7463,16 +7357,13 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
     def _refresh_regional_profile_status(self) -> None:
         """Show cheap sidecar availability without scanning source node rows."""
-        report = getattr(self, "_region_report", None)
-        if report is not None:
-            report.set_context(
-                None if self._db is None else self._db.parquet_path, self._atlas
-            )
-        regional = getattr(self, "_regional_clustering", None)
-        if regional is not None:
-            regional.set_context(
-                None if self._db is None else self._db.parquet_path, self._atlas
-            )
+        source = None if self._db is None else self._db.parquet_path
+        settings = self.__dict__.get("_startup_settings")
+        profile = settings.profile_for(source) if settings and source else None
+        for name in ("_region_report", "_regional_clustering"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.set_context(source, self._atlas, sidecar_path=profile)
         editor = getattr(self, "_compound_region_query", None)
         setter = getattr(editor, "set_profile_status", None)
         if not callable(setter):
@@ -7494,6 +7385,10 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             setter(
                 f"Found {sidecar.name}. Source and atlas compatibility will be "
                 "validated before the query runs."
+            )
+        elif profile:
+            setter(
+                f"Regional profile missing. Update the path in Project → Settings... ({profile})"
             )
         else:
             setter(
@@ -7654,10 +7549,17 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._refresh_regional_profile_status()
             return
 
+        from ..analysis.region_profile import default_region_profile_path
         from ..workers import RegionalProfileBuildWorker
 
         source_path = Path(self._db.parquet_path)
         sidecar = self._regional_profile_sidecar_path()
+        if sidecar != default_region_profile_path(source_path):
+            show_warning(
+                "The configured regional profile is read-only. Clear it in "
+                "Project → Settings... to build a profile beside this Parquet."
+            )
+            return
         thread = QThread()
         worker = RegionalProfileBuildWorker(source_path, self._atlas)
         worker.moveToThread(thread)
@@ -9163,10 +9065,10 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             for file_id in file_ids
         }
 
-    def _apply_active_cluster_assignment(self) -> None:
+    def _apply_active_cluster_assignment(self, *, recolor: bool = True) -> None:
         """Propagate the active assignment to all cluster-aware consumers."""
         self._neuron_table.refresh_cluster_assignments(preserve_selection=True)
-        active_colors = self._active_assignment_color_map()
+        active_colors = self._active_assignment_color_map() if recolor else {}
         if active_colors:
             self._neuron_table.update_colors(active_colors, emit_signal=False)
             effective_colors = self._build_effective_color_map()

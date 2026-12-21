@@ -54,6 +54,55 @@ pixi run napari
 
 This command will automatically build the package (if needed) before launching napari.
 
+### Start a project with saved defaults
+
+Open **Data → Project → Settings...** in Neuron Navigator. These preferences
+apply to your user account across sessions.
+
+1. Choose an existing writable **Temporary project root**. With only this
+   folder configured, **Data → Project → Load Parquet** can open a database
+   directly. When no project is open, the plugin creates a separate project
+   folder after verifying the file.
+2. Set **Default neuron Parquet** to skip the file picker. Leave **Open the
+   default Parquet on startup** checked for automatic startup. With both
+   paths set, this disables **Quick Start** and opens the database when you
+   save settings with no project open. Clear the checkbox and save to
+   re-enable **Quick Start** immediately.
+3. Choose a **Default Allen atlas**. At startup, a cached atlas loads
+   automatically. Use **Load Atlas** to download a missing atlas. Restart
+   the plugin to apply a new preference to an already loaded atlas.
+4. Optionally choose a **Regional profile** for the default Parquet and a
+   **Flatmap cache** folder containing `flatmap-region-cache.json`. Regional
+   queries, reports and clustering validate the profile before use. Other
+   databases use their neighboring `.region_profile.parquet` file. Clear
+   a custom profile path before building a replacement beside the database.
+   Flatmap validates the cache and selects a compatible profile once the
+   matching atlas and version-3 Parquet are available.
+
+**Save Project As...** copies a temporary project into an empty folder and
+switches future autosaves there. The original stays in temporary storage.
+The Parquet and external caches stay in their original locations.
+
+**Projects to keep** defaults to 5 and **Total temporary storage** defaults
+to 10,240 MiB across projects in the chosen root. Each new temporary project
+triggers a check of both limits. Review the oldest eligible projects before
+confirming deletion. **Cancel** keeps them all. These are retention limits
+and can be exceeded while work is open or cleanup is declined. Open projects,
+permanent copies and folders with unrelated files are excluded from deletion.
+
+Leave the root blank to use **New Project...** or **Open Project...** manually.
+If you configured a default Parquet, **Load Default** opens it in the project.
+
+### Choose query result colors
+
+Open **Data → Project → Settings... → Display**. Set **Query result colors**
+to **Color** (the default) or **Gray** and click **Save**. The next query uses
+your choice, even if it returns the same neurons. **Color** assigns the shared
+palette in `file_id` order, repeating after 256 neurons. **Gray** gives every
+row the same gray swatch. The current table stays as it is until you run a
+query or load another set. Recalling a new query set uses the color choice
+saved with that result.
+
 ### Debug logging
 
 To enable plugin debug logging for runtime diagnostics:
@@ -184,9 +233,10 @@ File ID, and turns Regex off. Missing run/set references remain visible as
 invalid queries until repaired. Filtering preserves the complete Data cohort
 and its annotations.
 
-Before loading neuron data, choose **Data → Project → New Project...** and an
-empty writable folder, or use **Open Project...**. The source Parquet stays
-external; the project stores its content identity and location. Query, tag/note,
+Start with [saved defaults](#start-a-project-with-saved-defaults), choose
+**Data → Project → New Project...** and an empty writable folder, or use
+**Open Project...**. The project stores the external Parquet's content
+identity and location. Query, tag/note,
 clustering and set-revision changes save automatically. **Save Project** creates
 a checkpoint and saves app-created layers and display settings. Saving errors
 block further edits until **Retry Saving** succeeds.
@@ -207,7 +257,11 @@ the recorded steps and counts. **Project History** also shows failed/cancelled
 requests, replay outcomes, and which steps were reused or recomputed. The Sets
 **Verification** column retains the last result. **Return to Working Table**
 restores the saved working context after historical browsing or edits, including
-after project reopening. Use **Locate Source...** to verify a moved original file.
+after project reopening. If the source moved, **Open Project...** prompts for
+the original file and verifies its contents. In an open project, **Load Parquet**
+reconnects a missing source when the selected file matches the recorded content.
+A different database starts a new source record. The project folder keeps the
+history and annotations. Existing enhanced Parquets can still be read.
 Legacy imports keep existing annotations and assignments while identifying
 missing earlier computational history; that history cannot be rebuilt by guessing.
 

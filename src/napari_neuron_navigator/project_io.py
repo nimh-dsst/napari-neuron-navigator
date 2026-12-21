@@ -1,4 +1,4 @@
-"""Lossless project bundle and enhanced Parquet I/O helpers."""
+"""Project bundle I/O and import of legacy Parquet annotations."""
 
 from __future__ import annotations
 
@@ -337,32 +337,6 @@ def _filter_table_state_assignments(
     return normalized
 
 
-def _enhanced_column_values(
-    file_ids: Iterable[Any],
-    table_state: Mapping[str, Any] | Sequence[Any] | None,
-) -> dict[str, list[Any]]:
-    by_file_id = _table_state_by_file_id(table_state)
-    store = _cluster_store_from_table_state(table_state)
-    active = store.active
-    values: dict[str, list[Any]] = {column: [] for column in ENHANCED_NEURON_COLUMNS}
-    for file_id in file_ids:
-        entry = by_file_id.get(str(file_id), {})
-        values["neuron_tags_json"].append(_tags_json_from_entry(entry))
-        values["neuron_notes"].append(entry.get("notes", entry.get("neuron_notes")))
-        values["cluster_assignment"].append(
-            active.label_for(file_id)
-            if active is not None
-            else _cluster_from_entry(entry)
-        )
-    return values
-
-
-def _append_or_replace_column(table: pa.Table, name: str, array: pa.Array) -> pa.Table:
-    if name in table.column_names:
-        return table.set_column(table.column_names.index(name), name, array)
-    return table.append_column(name, array)
-
-
 def _enhanced_parquet_payload(
     *,
     source_parquet_path: Path,
@@ -376,90 +350,6 @@ def _enhanced_parquet_payload(
         "table_state": _normalise_table_state(table_state),
         "metadata": dict(metadata or {}),
     }
-
-
-def export_enhanced_neuron_parquet(
-    source_parquet_path: str | Path,
-    output_path: str | Path,
-    *,
-    table_state: Mapping[str, Any] | Sequence[Any] | None = None,
-    metadata: Mapping[str, Any] | None = None,
-) -> Path:
-    """Write a neuron Parquet with optional per-neuron labels and JSON metadata."""
-    source_path = Path(source_parquet_path)
-    output = Path(output_path)
-    table = pq.read_table(source_path)
-    if "file_id" not in table.column_names:
-        raise ValueError("Enhanced neuron Parquet requires a file_id column.")
-
-    source_schema = table.schema
-    owned_columns = _app_owned_cluster_columns(source_schema)
-    removable_owned = [
-        column for column in owned_columns if column in table.column_names
-    ]
-    if removable_owned:
-        table = table.drop_columns(removable_owned)
-
-    store = _cluster_store_from_table_state(table_state)
-    base_table_state = _normalise_table_state(table_state)
-    if len(store) > 0 and not isinstance(
-        base_table_state.get("cluster_assignments"),
-        Mapping,
-    ):
-        base_table_state["cluster_assignments"] = store.to_state()
-    resolved_columns = _resolved_assignment_columns(
-        store,
-        table.column_names,
-    )
-    export_table_state = _table_state_with_resolved_columns(
-        base_table_state,
-        resolved_columns,
-    )
-    file_ids = table.column("file_id").to_pylist()
-    values = _enhanced_column_values(file_ids, export_table_state)
-    for column in _TEXT_ENHANCED_COLUMNS:
-        table = _append_or_replace_column(
-            table,
-            column,
-            pa.array(values[column], type=pa.string()),
-        )
-    table = _append_or_replace_column(
-        table,
-        "cluster_assignment",
-        pa.array(values["cluster_assignment"], type=pa.int32()),
-    )
-    for assignment in store.sets():
-        column_name = resolved_columns[assignment.assignment_id]
-        table = _append_or_replace_column(
-            table,
-            column_name,
-            pa.array(
-                [assignment.label_for(file_id) for file_id in file_ids],
-                type=pa.int32(),
-            ),
-        )
-
-    schema_metadata = dict(table.schema.metadata or {})
-    schema_metadata[f"{PROJECT_METADATA_PREFIX}version".encode("utf-8")] = (
-        PROJECT_FORMAT_VERSION.encode("utf-8")
-    )
-    schema_metadata[f"{PROJECT_METADATA_PREFIX}metadata_json".encode("utf-8")] = (
-        json.dumps(
-            _json_safe(
-                _enhanced_parquet_payload(
-                    source_parquet_path=source_path,
-                    table_state=export_table_state,
-                    metadata=metadata,
-                )
-            ),
-            sort_keys=True,
-        ).encode("utf-8")
-    )
-    table = table.replace_schema_metadata(schema_metadata)
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(table, output, compression="snappy")
-    return output
 
 
 def _duckdb_path(path: Path) -> str:
@@ -613,16 +503,11 @@ def _preserve_source_parquet_schema_metadata(
             temp_path.unlink()
 
 
-def export_filtered_project_neuron_parquet(
-    source_parquet_path: str | Path,
-    output_path: str | Path,
-    *,
-    table_state: Mapping[str, Any] | Sequence[Any] | None = None,
+def _write_bundled_neurons(
+    data_dir: Path, source_path: Path, table_state_payload: Mapping[str, Any]
 ) -> Path:
-    """Write only current-table neurons from a source Parquet for project bundles."""
-    source_path = Path(source_parquet_path)
-    output = Path(output_path)
-    table_state_payload = _normalise_table_state(table_state)
+    """Write the legacy project's subset only inside its staging directory."""
+    output = data_dir / "source_neurons.parquet"
     schema = pq.read_schema(source_path)
     if "file_id" not in schema.names:
         raise ValueError("Project neuron Parquet requires a file_id column.")
@@ -662,15 +547,6 @@ def export_filtered_project_neuron_parquet(
     if "node_id" in schema.names:
         order_parts.append(f"src.{_quote_identifier('node_id')}")
 
-    output.parent.mkdir(parents=True, exist_ok=True)
-    write_target = output
-    replace_output = False
-    if source_path.resolve() == output.resolve():
-        write_target = output.with_name(f"{output.name}.tmp")
-        replace_output = True
-        if write_target.exists():
-            write_target.unlink()
-
     conn = duckdb.connect()
     try:
         conn.register(
@@ -689,7 +565,7 @@ def export_filtered_project_neuron_parquet(
                     ON CAST(src.{_quote_identifier("file_id")} AS VARCHAR) = sel.file_id
                 ORDER BY {", ".join(order_parts)}
             )
-            TO '{_duckdb_path(write_target)}'
+            TO '{_duckdb_path(output)}'
             (FORMAT PARQUET, COMPRESSION 'SNAPPY')
             """
         )
@@ -706,7 +582,7 @@ def export_filtered_project_neuron_parquet(
         metadata={"project_subset": True},
     )
     _preserve_source_parquet_schema_metadata(
-        write_target,
+        output,
         schema,
         metadata_updates={
             f"{PROJECT_METADATA_PREFIX}version".encode("utf-8"): (
@@ -717,8 +593,6 @@ def export_filtered_project_neuron_parquet(
             ),
         },
     )
-    if replace_output:
-        write_target.replace(output)
     return output
 
 
@@ -1210,18 +1084,13 @@ def _write_project_bundle_contents(
     data_dir.mkdir(parents=True, exist_ok=True)
     layers_dir.mkdir(parents=True, exist_ok=True)
 
-    bundled_parquet = data_dir / "source_neurons.parquet"
     _emit_progress(
         progress_callback,
         "Writing filtered neuron Parquet...",
         1,
         total_steps,
     )
-    export_filtered_project_neuron_parquet(
-        source_path,
-        bundled_parquet,
-        table_state=table_state_payload,
-    )
+    bundled_parquet = _write_bundled_neurons(data_dir, source_path, table_state_payload)
 
     table_state_path = data_dir / "table_state.json"
     _emit_progress(progress_callback, "Writing table state...", 2, total_steps)

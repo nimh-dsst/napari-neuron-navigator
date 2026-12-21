@@ -14,7 +14,24 @@ from .neuron_query import (
 )
 from .neuron_sets import NeuronSetStore, require_set_name
 from .neuron_state import NeuronEntry
+from .neuron_table_ops import GRAY_RGBA, distinct_colors_for_file_ids
 from .provenance_transitions import record_transition
+
+
+def _population_entries(entries, members, *, color_query_results: bool | None):
+    """Apply a query's initial colors consistently at publication and selection.
+
+    Other set operations and older projects keep the current row colors.
+    """
+    existing = {str(row["file_id"]): row for row in entries}
+    colors = distinct_colors_for_file_ids(members) if color_query_results else {}
+    rows = []
+    for fid in members:
+        row = dict(existing[fid]) if fid in existing else NeuronEntry(fid).to_state()
+        if color_query_results is not None:
+            row["color"] = colors[fid] if color_query_results else list(GRAY_RGBA)
+        rows.append(row)
+    return rows
 
 
 class SavedPopulationWorkflow:
@@ -204,6 +221,7 @@ class SavedPopulationWorkflow:
             extra={
                 "diagnostics": result.diagnostics,
                 "runtime_seconds": result.runtime_seconds,
+                "color_query_results": self.query_color_preference(),
             },
             source_id=request.source_id,
             parents=self._population_parents(request.to_state()),
@@ -285,11 +303,11 @@ class SavedPopulationWorkflow:
             metadata[str(row["file_id"])] = {
                 k: row[k] for k in ("neuron_id", "subject") if k in row
             }
-        current = {str(row["file_id"]): row for row in before.get("entries", ())}
-        state["entries"] = [
-            copy.deepcopy(current.get(fid, NeuronEntry(fid).to_state()))
-            for fid in members
-        ]
+        state["entries"] = _population_entries(
+            state.get("entries", ()),
+            members,
+            color_query_results=(extra or {}).get("color_query_results"),
+        )
         state = annotations.apply(annotation_ref, state)
         state.update(
             neuron_sets=definitions.to_state(),
@@ -350,6 +368,13 @@ class SavedPopulationWorkflow:
         self.notify(f"Saved set {item.name}: {len(members):,} neurons")
         return item
 
+    def saved_query_color_preference(self, revision) -> bool | None:
+        """Return None for non-query sets and sets saved before this preference."""
+        if not revision or self.store is None:
+            return None
+        operation = self.store.data["operations"].get(revision, {})
+        return operation.get("color_query_results")
+
     def select_saved_set(self, item):
         """Change population while retaining current source-wide annotations."""
         self.require_project(source=True)
@@ -357,17 +382,15 @@ class SavedPopulationWorkflow:
             raise ProvenanceError("Load this set's source before recalling it.")
         with self.change("set.select", {"set_id": item.set_id, "recipe": item.recipe}):
             state = copy.deepcopy(self.snapshot())
-            existing = {str(row["file_id"]): row for row in state.get("entries", ())}
-            state["entries"] = [
-                copy.deepcopy(existing.get(fid, NeuronEntry(fid).to_state()))
-                for fid in item.members
-            ]
+            revision = item.recipe["operation_id"]
+            state["entries"] = _population_entries(
+                state.get("entries", ()),
+                item.members,
+                color_query_results=self.saved_query_color_preference(revision),
+            )
             state = AnnotationStore(self.store).apply(self.annotation_ref, state)
             state.update(
-                active_set={
-                    "set_id": item.set_id,
-                    "revision": item.recipe["operation_id"],
-                },
+                active_set={"set_id": item.set_id, "revision": revision},
                 neuron_sets=self.saved_sets().to_state(),
                 data_query=NeuronQuery().to_state(),
                 selected_file_ids=[],

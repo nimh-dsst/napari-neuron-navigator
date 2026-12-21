@@ -230,18 +230,29 @@ def test_cancel_discards_completion_already_queued_for_publication(regional_widg
     widget._worker = None
 
 
+@pytest.mark.parametrize("external_profile", [False, True])
 def test_napari_assignment_report_and_saved_group_handoff(
-    qt_app, viewer_model, profile_atlas, tmp_path, monkeypatch, recipe_project
+    qt_app,
+    viewer_model,
+    profile_atlas,
+    tmp_path,
+    monkeypatch,
+    recipe_project,
+    external_profile,
 ):
     from qtpy.QtWidgets import QScrollArea
 
     from napari_neuron_navigator.db import NeuronDatabase
+    from napari_neuron_navigator.startup_settings import StartupSettings
     from napari_neuron_navigator.widgets.neuron_table import NeuronMetadataUpdate
     from napari_neuron_navigator.widgets.neuron_viewer import NeuronViewerWidget
 
     source = tmp_path / "source.parquet"
     frame = _write_source(source)
-    build_region_profile(source, profile_atlas)
+    profile = tmp_path / "external.parquet" if external_profile else None
+    build_region_profile(source, profile_atlas, output_path=profile)
+    if external_profile:
+        StartupSettings(parquet=str(source), regional_profile=str(profile)).save()
     database = NeuronDatabase(source)
     viewer = viewer_model
     owner = NeuronViewerWidget(viewer)

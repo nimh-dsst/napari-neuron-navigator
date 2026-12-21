@@ -9,9 +9,10 @@ observable behavior rather than implementation details.
 
 ## Running the Manual Tests
 
-Begin each neuron-data workflow by choosing **Data → Project → New Project...**
-and an empty writable folder, or **Open Project...** and an existing recipe
-project. Source loading, Data edits and clustering require this project context.
+Begin each neuron-data workflow with **Data → Project → New Project...** and
+an empty writable folder, **Open Project...** and an existing recipe project,
+or a temporary project created using **Settings...** as described in UC-009.
+Source loading, Data edits and clustering require this project context.
 The original Parquet stays external. Source verification may take time for large
 files and can be cancelled. Query, annotation, clustering and set-revision changes
 save automatically; **Save Project** also checkpoints app-created layers and
@@ -42,7 +43,7 @@ Unless a use case says otherwise:
 | [UC-006](#uc-006-inspect-and-query-custom-isocortex-layer-regions) | Inspect and query exact terminal regions grouped by Isocortex layer | Not run |
 | [UC-007](#uc-007-refine-and-save-multiple-cluster-assignments) | Preserve a soma clustering and refine selected neurons with a second method | Not run |
 | [UC-008](#uc-008-create-combined-individual-and-enhanced-neuron-heatmaps) | Create combined or individual heatmaps and enhance fine projections in selected layers | Not run |
-| [UC-009](#uc-009-start-automatically-save-and-reopen-a-project) | Require a project folder, autosave recipes and reopen verified source data | Not run |
+| [UC-009](#uc-009-start-automatically-save-and-reopen-a-project) | Configure quick startup, keep temporary work, autosave recipes and reopen verified data | Not run |
 | [UC-010](#uc-010-identify-axon-termini-and-prune-neurons-lacking-them) | Locate termini as childless axon-typed nodes, then select and remove the neurons that have none (see the annotation caution) | Partially run |
 | [UC-011](#uc-011-view-a-depth-free-2d-flatmap-and-per-neuron-vector-traces) | View a plain flatmap with no depth axis as a 2D heatmap or per-neuron vector traces, and place somas in the current render's space | Not run |
 | [UC-012](#uc-012-balance-cortical-depth-against-flat-map-position-when-clustering-somas) | Cluster somas with an isotropic flatmap metric and an explicit cortical-depth weight | Partially run |
@@ -267,7 +268,7 @@ published. An existing destination is replaced only after successful completion.
    **Expected:** `selected_files.parquet` is created. The progress indicator
    closes, and the status reports
    `Done! Converted 2 file(s) -> selected_files.parquet`.
-7. **Action:** Expand **SWC Parquet Data**, click **Load...**, and open each new
+7. **Action:** Click **Project → Load Parquet** and open each new
    Parquet in turn.
    **Expected:** The statistics for `directory.parquet` report `Files: 3`,
    while the statistics for `selected_files.parquet` report `Files: 2`. The
@@ -298,7 +299,7 @@ published. An existing destination is replaced only after successful completion.
 12. **Action:** Prepare a malformed `broken.swc` containing
     `not_an_id 1 10 20 30 1 -1`. With flatmap preprocessing still unchecked,
     click **From Files...**, select one valid SWC and `broken.swc`, and save to
-    `mixed.parquet`. Load the output through **SWC Parquet Data**.
+    `mixed.parquet`. Load the output through **Project → Load Parquet**.
     **Expected:** The completion status reports `Converted 1 file(s), skipped 1`.
     The output contains only the valid neuron and loads successfully.
 13. **Action:** Click **From Files...**, select only `broken.swc`, and save to
@@ -380,7 +381,7 @@ and does not need to load or query the NRRDs.
 **Prerequisites**
 
 - Prepare a neuron Parquet containing multiple neurons and at least one custom
-  column. Load it through **Data** > **SWC Parquet Data** and use a Regions query
+  column. Use **Data → Project → Load Parquet** and run a Regions query
   so that only a subset of its neurons is in the visible data table.
 - Prepare one lookup directory containing `flatmap_both_shaped.nrrd`,
   `flatmap_both_square.nrrd`, and `depth.nrrd`. All three files must describe
@@ -402,7 +403,7 @@ and does not need to load or query the NRRDs.
    including neurons excluded from the current table query. Progress does not
    depend on which table rows are selected.
 3. **Action:** Wait for preprocessing to finish, then load the output through
-   **SWC Parquet Data**.
+   **Data → Project → Load Parquet**.
    **Expected:** The output has the same source row count and custom columns.
    It adds `x_flat_shaped`, `y_flat_shaped`, shaped validity/provenance columns,
    matching square columns, and shared `depth_um` validity/provenance columns.
@@ -1003,7 +1004,7 @@ another run preserves the existing Data query. Columns are chosen individually.
    **Expected:** The dropdown stays open across checkbox changes. Hidden
    columns remain queryable. Hiding every column shows a Choose columns message
    while preserving matching counts, selection, and the cohort.
-7. **Action:** Save the project and an **Enhanced Parquet**. Reload each in a
+7. **Action:** Click **Save Project**. Use **Open Project...** in a
    fresh session and inspect the query, columns, tags, and assignments.
    **Expected:** The full saved cohort, named sparse assignments, source IDs,
    active query, and column choices return. Runtime matrices are not required
@@ -1137,7 +1138,9 @@ fine projections easier to see without changing the underlying voxel data.
 
 **Capability**
 
-Require a dedicated project folder before working with neuron data. Save recipes,
+Start with saved defaults or choose a dedicated project folder manually. Temporary
+projects let users open a Parquet immediately and choose where to keep their
+work later. Save recipes,
 tags/notes, clustering assignments and set revisions as work proceeds, while
 keeping the source Parquet external. App-created layers and their display settings
 save automatically. Native Data heatmaps retain instructions for rebuilding from
@@ -1149,19 +1152,25 @@ settings.
 
 - A neuron Parquet containing at least two neurons; record its full path.
 - An empty writable project folder and a second empty folder for a copy.
+- For Quick Start, use a separate disposable root, an empty permanent destination
+  and a version-3 neuron Parquet with a matching cached Allen atlas, regional
+  profile and flatmap region cache from UC-004. Move a copy of the matching
+  profile outside the Parquet folder. Record existing preferences to restore
+  after the test. Use disposable projects for cleanup tests.
 - For the layer restoration check, a compatible atlas and an app-created heatmap
   or mask with recognizable data and display settings. Record at least two
   distinct `file_id` values, preferably sharing a displayed `neuron_id`.
 
 **Steps and expected results**
 
-1. **Action:** Start the plugin and cancel **New Project...**.
-   **Expected:** **Load...**, Data editing and clustering remain disabled.
+1. **Action:** With **Temporary project root** blank, start the plugin and
+   cancel **New Project...**.
+   **Expected:** **Load Parquet**, Data editing and clustering remain disabled.
 2. **Action:** Choose **New Project...** and the empty folder. Also test an
    unrelated nonempty folder and an unwritable destination.
    **Expected:** Only a writable dedicated destination starts a project. Its path
    and save status are visible. Existing unrelated files are preserved.
-3. **Action:** Use **SWC Parquet Data → Load...**, create a set through Query, edit a tag and
+3. **Action:** Use **Project → Load Parquet**, create a set through Query, edit a tag and
    note, and create a named clustering. Open **View Provenance**.
    **Expected:** The source reference, exact region query and subsequent operations
    appear in order. The **Set Lineage** tab shows population branches and dependencies without a Parquet scan. Completed changes report **Saved** without a separate save
@@ -1182,10 +1191,15 @@ settings.
 5. **Action:** Use **Save Project As...** and the second empty folder.
    **Expected:** A project copy is created with its external source reference.
    The original project remains active. Nonempty copy destinations are rejected.
-6. **Action:** Move the source Parquet and reopen the project, or use
-   **Locate Source...**. Try a different file before locating the moved original.
-   **Expected:** Only identical source contents are accepted. Changed contents
-   cannot silently become the original saved revision.
+6. **Action:** Move the source Parquet and reopen the project. At the prompt
+   for the original source, try a different file first. Reopen and select the
+   moved original. Move it again with the project open and choose the new
+   path with **Load Parquet**. Finally load a different database.
+   **Expected:** The recovery prompt rejects different contents. Reconnecting
+   the original preserves the active set and history. Loading a different
+   database through **Load Parquet** creates a separate source record. The
+   project shows the current filename and statistics. The original Parquet
+   remains unchanged and all project records stay in the project folder.
 7. **Action:** Interrupt a running computation, then reopen the project. Separately
    make the project folder unavailable while saving, then restore it and click
    **Retry Saving**.
@@ -1193,11 +1207,56 @@ settings.
    Save failures block edits; retry restores saving and publishes recoverable work.
    Opening the same project in a second writer is rejected.
 
+**Quick Start and temporary storage**
+
+1. In a fresh session, choose **Data → Project → Settings...**. Set
+   **Temporary project root** to the disposable root, **Projects to keep**
+   to 1 and **Total temporary storage** to 10240 MiB. Leave the Parquet blank.
+   Choose **Cancel**, reopen settings to verify nothing changed, then repeat
+   and choose **Save**. Cancel **Project → Load Parquet**.
+   **Expected:** Loading is enabled without a project. Cancelling the file
+   picker leaves the root empty.
+2. Use **Load Parquet** to select the Parquet. Create a saved set, then choose
+   **Save Project As...** and the empty permanent destination. Add a tag.
+   **Expected:** A new temporary folder appears after verification. Saving
+   switches the displayed folder and autosaves to the permanent copy. Reopen
+   that copy to confirm the set and tag. The source stays external.
+3. In **Settings...**, choose the matching **Default Allen atlas**, **Default
+   neuron Parquet**, external **Regional profile** and **Flatmap cache** folder.
+   Check **Open the default Parquet on startup** and save. Restart the plugin.
+   **Expected:** Saving leaves the open project in place and disables
+   **Quick Start**. Restarting verifies the default source and starts a fresh
+   temporary project without a folder or file picker. **Quick Start** stays
+   disabled and **Load Parquet** remains available. Choose **Cancel** in the
+   cleanup prompt to keep the first temporary project. The cached atlas loads.
+   The Flatmap tab offers a compatible
+   cache profile. A regional query, report and clustering work using the
+   external profile. A different database uses its own neighboring profile.
+4. Clear **Open the default Parquet on startup** in **Settings...** and save.
+   Verify **Quick Start** becomes available immediately without changing the
+   open project. Click **Quick Start** and approve removal of only the listed disposable
+   folders. Repeat with **Projects to keep** set to 5 and **Total temporary
+   storage** at 1 MiB after saving a mask larger than 1 MiB on disk.
+   **Expected:** Cancelling keeps every folder. Each limit independently
+   triggers review of older closed projects on the next temporary start.
+   The active project, permanent copy, database, profile and cache remain.
+5. Restart with automatic startup still disabled. Click **Quick Start** and cancel
+   verification on a large file. Then try a missing default file and a cache
+   folder without a manifest in **Settings...**.
+   **Expected:** Startup waits for the user. Cancelling creates no project.
+   Invalid paths show an error and leave saved preferences intact. Restore
+   the previous preferences at the end of the test.
+
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-16
+- Updated: 2026-12-21
+- A scripted napari check on 2026-12-21 started a temporary project with
+  `isocortex_total_right_brainglobe_flatmap.parquet` (18,621 files), the
+  cached 25 µm Allen atlas, a matching regional profile and the local flatmap
+  cache. **Save Project As...** switched autosaving to a permanent folder
+  without copying the database. The complete manual workflow remains untested.
 - Notes: Automated tests exercise startup, storage, recovery and recall, including
   actual layer rebuilding, automatic saving, display settings, removal, missing
   atlas recovery, legacy table-only recovery and duplicate displayed neuron IDs.
@@ -1248,7 +1307,7 @@ away before the test would leave their parents looking childless.
 **Prerequisites**
 
 - A neuron Parquet with `file_id`, `node_id`, `parent_id`, `type`, `x`, `y`, and
-  `z` columns loaded into **Data** > **SWC Parquet Data**.
+  `z` columns loaded through **Data → Project → Load Parquet**.
 - No atlas is required; terminus detection is pure topology.
 - For the reference numbers below, use
   `isocortex_total_right_brainglobe_flatmap.parquet` (18,621 neurons,
@@ -1986,7 +2045,7 @@ visible at a given 2D pixel; the 3D layer continues to preserve depth planes.
     applied palette and removes the draft. **Apply** first updates the overlays
     and saves that newly applied palette, so the project never silently records
     an ambiguous draft.
-11. **Action:** Close the project, click **Load Project...**, and reopen the
+11. **Action:** Close the project, click **Open Project...**, and reopen the
     saved bundle. Also open a project bundle created before Region Appearance
     was added.
     **Expected:** The new project restores its applied palette and newly created
@@ -2148,8 +2207,7 @@ but no point picking or brush selection.
     Also load a project created before Comparison Board support.
     **Expected:** The new project restores its one board after assignments,
     heatmaps, atlas, and flatmap references are available. The legacy project
-    loads normally with an empty 2×2 board. Enhanced Parquet export remains
-    unchanged and does not contain board state.
+    loads normally with an empty 2×2 board.
 
 **Manual verification**
 
@@ -2417,8 +2475,8 @@ is always evaluated from CCFv3 node coordinates.
    nodes or somas are clustered in flatmap/depth space. For Soma Location, a
    morphology node with valid CCFv3 coordinates counts toward an exclusion even
    when its flatmap projection is invalid.
-10. **Action:** Save the project, save a clustering workbook, and export an
-    Enhanced Parquet. Reopen the project and inspect the exported provenance.
+10. **Action:** Save the project and a clustering workbook. Reopen the project
+    and compare the saved provenance with the workbook.
     **Expected:** Assignment provenance preserves the versioned Include and
     Exclude rule mapping, direct and represented regions, each dilation,
     numeric node types and labels, thresholds, and the `exclude_wins` policy.
@@ -2614,8 +2672,8 @@ axon and retain dendrites extending beyond the chosen radius.
    Soma distance is always measured in raw CCFv3 XYZ microns, never distorted
    flatmap coordinates. Collapsing depth changes voxel identity but not the
    filtered source-node count.
-9. **Action:** Save a project, a cluster workbook, a distance workbook, and an
-   Enhanced Parquet; inspect the run metadata and reopen the project.
+9. **Action:** Save a project, a cluster workbook and a distance workbook.
+   Inspect the run metadata and reopen the project.
    **Expected:** Provenance records the versioned node-type mode, numeric types
    and labels, dendrite-label codes and cohort counts, soma radius, inclusive
    exclusion boundary, CCFv3 micron coordinate space, valid/missing soma counts,
@@ -2931,12 +2989,14 @@ keeps current neuron annotations; historical regeneration is a separate action.
 1. **Action:** Open Query before loading a source, then load the prerequisites.
    **Expected:** Feedback names missing inputs. A cleared root explicitly means
    all neurons in scope; an unfinished new rule blocks execution.
-2. **Action:** **Add rule → Atlas region → Choose Regions… → Atlas Regions**;
+2. **Action:** In **Data → Project → Settings... → Display**, set **Query
+   result colors** to **Color** and click **Save**. In **Query**, use
+   **Add rule → Atlas region → Choose Regions… → Atlas Regions**,
    choose MOs5 and **Include child regions**, then confirm. Choose **Soma** and
    **Parquet superset**. Enter
    `MOs5 first run` in **New set name (required)** and click **Run Query / Create
-   Set — Keep Current Annotations**. Repeat with `MOs5 second run`; use a fresh
-   name before every later query in this workflow, including mask conditions.
+   Set — Keep Current Annotations**. Use a fresh name before every later query
+   in this workflow, including mask conditions.
    **Expected:** Blank names and existing names block execution. Each success
    saves a distinct set with its entered name. Data identifies its selected set.
    Membership is unique by
@@ -2945,12 +3005,21 @@ keeps current neuron annotations; historical regeneration is a separate action.
    selected acronym without listing numeric IDs or individual child regions.
    Turning off **Include child regions** removes the suffix. Saved-set query
    text and lineage details retain this compact form after reopening.
-3. **Action:** Click **Build Regional Profile**, cancel once with **Cancel
+   The Data swatches follow the per-neuron palette, which repeats after
+   256 file IDs.
+3. Change **Query result colors** to **Gray** and choose **Cancel**.
+   Reopen **Settings...**, verify **Color** is still selected, then choose
+   **Gray** and **Save**. Verify that the current swatches stay unchanged.
+   Repeat the first query with **Include child regions** as `MOs5 second run`.
+   The same file IDs should now have gray swatches. Use **Sets → Recall Set**
+   to verify each set restores its initial colors and keeps current tags and
+   notes. Restore **Color** in **Settings...** and click **Save**.
+4. **Action:** Click **Build Regional Profile**, cancel once with **Cancel
    Profile Build**, then complete a build.
    **Expected:** Visible progress remains responsive; cancellation preserves an
    earlier valid sidecar. Completion reports counts/time. Missing or incompatible
    profiles block profile conditions before publication.
-4. **Action:** Add an **Advanced region query** rule: **Projection (all non-soma
+5. **Action:** Add an **Advanced region query** rule: **Projection (all non-soma
    neurites)**, **Termini**, **> 0**, **Either**, TH with descendants through
    **Choose Regions…**. Keep **All rules (AND)**.
    **Expected:** Applicable controls and a readable expression describe both
@@ -2963,39 +3032,39 @@ keeps current neuron annotations; historical regeneration is a separate action.
    in **Choose Regions…**. Confirming uses the active tab's selection. Custom
    selections use exact terminal IDs without descendant expansion; reopening
    restores their tab and IDs. Cancelling preserves the rule and Reference.
-5. **Action:** Add a group using **Any rule (OR)** with **Mask membership** and
+6. **Action:** Add a group using **Any rule (OR)** with **Mask membership** and
    a **Neuron Annotations** Tags condition for `query-check`. Exercise **Duplicate**,
    **Duplicate group**, **NOT group**, and **Remove**.
    **Expected:** Each condition retains independent selections. OR branches
    evaluate over the full scope, and NOT complements that scope. Invalid
    references in any branch block execution even if another branch matches.
-6. **Action:** Run with **Selected set** scope, then a known zero-match query.
+7. **Action:** Run with **Selected set** scope, then a known zero-match query.
    Cancel a run and change Data selection while another finishes.
    **Expected:** Each success saves a child, including an empty set. The parent
    remains available. Cancellation creates no partial set. A captured result
    still saves when Data changes, without replacing the newly chosen Data set.
-7. **Action:** Use **Use Reference Selection** on a matching region condition,
+8. **Action:** Use **Use Reference Selection** on a matching region condition,
    edit it, then **Show Regions in Reference**.
    **Expected:** Selection copying is explicit. Editing Query or Data previews
    does not otherwise change Reference overlays.
-8. **Action:** Tag members of the saved result in Data with `TH termini`, recall
+9. **Action:** Tag members of the saved result in Data with `TH termini`, recall
    its parent, then **Sets → Load Query** and run again in Query.
    **Expected:** Recall and the new run keep current tags, notes, and clustering,
    including annotations outside Data. Run start pins the current annotation
    revision. Older recipes remain unchanged. Spatial queries have no direct
    tag-in-place result action or Label action.
-9. **Action:** Reopen and choose **Regenerate Set — Restore Historical
-   Annotations**. Inspect/cancel its confirmation, then confirm a repeat. Test
-   missing inputs, source changes, divergent reconstruction, and cancellation.
-   **Expected:** The confirmation names target/source and destructive source-wide
-   tags/notes/clustering restoration. Verification precedes replacement; failure
-   or cancellation preserves current annotations, sets, and Data selection.
+10. **Action:** Reopen and choose **Regenerate Set — Restore Historical
+    Annotations**. Inspect/cancel its confirmation, then confirm a repeat. Test
+    missing inputs, source changes, divergent reconstruction, and cancellation.
+    **Expected:** The confirmation names target/source and destructive source-wide
+    tags/notes/clustering restoration. Verification precedes replacement; failure
+    or cancellation preserves current annotations, sets, and Data selection.
 
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never for the revised human workflow
-- Updated: 2026-12-17
+- Updated: 2026-12-21
 - Notes: Scripted desktop and automated evidence is recorded separately in
   COMPOUND_QUERY_VALIDATION.md. It does not mark this full human procedure passed.
 
@@ -3269,7 +3338,7 @@ create duplicates. Report selection alone does not change annotations.
     only the tags for the selected rows it contributes to. Neurons outside the
     report cohort and non-contributors retain their previous metadata. Existing
     Tags and other metadata are preserved. Clicking the action again does not duplicate
-    tags. Save and reopen a project or enhanced Parquet to check tag persistence.
+    tags. Save and reopen the project to check tag persistence.
 11. **Action:** Repeat tagging with a collapsed parent, a **[direct]** row,
     laterality-specific rows, active exclusions, and a **Selected rows** cohort.
     Change the cohort after selecting report rows, before applying tags.
@@ -3540,7 +3609,7 @@ undoing, and recoloring use explicit action scopes and preserve neuron identity.
     **Expected:** Equal complete tag combinations get equal colors, untagged
     neurons are gray, and the legend describes the last application. A chosen
     color affects only the action scope. Cancellation changes nothing.
-11. **Action:** Save and reload a project and an Enhanced Parquet containing
+11. **Action:** Save and reload a project containing
     a restrictive query, a chosen search field with Regex enabled, and some
     hidden columns.
     **Expected:** The entire saved Data cohort returns, including hidden and
