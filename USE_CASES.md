@@ -3230,7 +3230,7 @@ cohort. Its anatomical tree contains only regions with positive neurite node
 count or cable length in the cohort, together with their grouping ancestors.
 Expanded branches show individual direct-region contributions. Collapsing a
 branch combines its direct label and retained descendants, deduplicating
-neurons by `file_id`. Regions with only soma contributions do not appear.
+neurons by `file_id`. Regions with only soma contributions appear in **Somas** and stay out of the neurite tree.
 
 | Column | Meaning |
 | --- | --- |
@@ -3241,6 +3241,11 @@ neurons by `file_id`. Regions with only soma contributions do not appear.
 | Mean cable per cohort neuron (mm) | Total cable divided by the entire cohort, including zero contributions |
 | Neurons with termini (%) | Distinct cohort neurons with at least one reconstructed terminus, divided by the entire cohort, times 100 |
 | Total termini | Summed childless non-soma nodes |
+| Neurite nodes | All non-soma nodes with a stored label in the reported region or group |
+| Neurons with termini | Distinct files with at least one reconstructed terminus |
+| Mean cable per contributing neuron (mm) | Total cable divided by neurons present, including node-only contributors |
+| Cable-only neurons | Files with positive cable and no neurite nodes across the entire reported group and side |
+| Region ID | Direct or grouping atlas structure ID |
 
 All non-soma source node types contribute to these measurements. The report
 does not separate axonal and dendritic compartments. Region `0` appears as
@@ -3277,7 +3282,7 @@ create duplicates. Report selection alone does not change annotations.
 1. **Action:** Open **Analysis → Regional Analysis** and expand **Region Report**. Set **Cohort** to
    **All Set Members** and leave **Split by laterality** unchecked.
    **Expected:** The report updates in the background and names the cohort
-   size. It shows the seven columns above and initially sorts **Cohort present
+   size. **Region Summary** shows the columns above and initially sorts **Cohort present
    (%)** descending within anatomical siblings. All branches start expanded.
    Grouping ancestors with no direct contribution show no separate direct row;
    no unrelated or soma-only regions appear.
@@ -3350,11 +3355,66 @@ create duplicates. Report selection alone does not change annotations.
     **Selected rows** cohort. A changed cohort invalidates the report selection
     and disables tagging until current rows are selected again.
 
+12. **Action:** Open **Somas**. Compare a cohort member's type-1 coordinates
+    with the loaded atlas annotation at the voxel containing the point. Inspect
+    the stored source region, hemisphere and the soma membership table. Toggle
+    **Split by laterality** and exclude the soma region.
+    **Expected:** One row per `file_id` shows the direct coordinate lookup,
+    source ID and agreement status, physical hemisphere, position in µm,
+    recorded radius and doubled diameter in raw SWC units, and count of
+    immediate non-soma children. Zero is outside/unmapped. Missing values use
+    a dash and a status or reason. Direct and aggregate soma counts use the
+    original cohort and remain independent of process side and exclusions.
+13. **Action:** In **Neuron Regions**, select a direct total and click
+    **Show Connected Segments for Selected Total**. Compare the pieces against
+    the total. Use **Previous** and **Next** for tables over 100 rows.
+    **Expected:** Each row in the lower table identifies a connected portion by
+    `file_id`, direct region, laterality and local segment ID. Cable in µm,
+    stored node counts and full-tree termini reconcile to the selected total.
+    Cable-only and node-only contributions remain explicit, including any
+    node-label discrepancies. No cut generates a terminus. Browsing leaves
+    Data selection, tags and layers unchanged.
+14. **Action:** Inspect **Whole Neurons**, then exclude a region with positive
+    cable and compare the same file in **Neuron Regions**. Repeat after
+    changing the laterality mode.
+    **Expected:** Whole cable, neurite nodes and reconstructed termini include
+    all regions, including region zero. Exclusions reduce retained cable.
+    Fractions compare the individual direct contribution to the whole neuron.
+    An undefined percentage has a blank export cell and a reason. A neuron
+    with only a soma still has a whole row with zero neurite measurements.
+15. **Action:** Choose **Export Report…** twice, once with **Excel workbook**
+    and once with **CSV and JSON**. Compare each output against the same
+    on-screen report. Also cancel an export, then repeat while changing the
+    cohort.
+    **Expected:** Both formats have Metadata, RegionSummary, Somas, SomaRegions,
+    WholeNeurons, NeuronRegions and NeuronSegments. The ZIP holds CSV tables
+    and Metadata.json. Excel continues long tables on numbered sheets.
+    Metadata records the input identity, cohort scope, atlas geometry,
+    exclusions, measurements and units. Add only direct summary rows for
+    regional totals. Never sum segment rows together with their regional
+    total. Cancelling or invalidating the report preserves any prior file.
+16. **Action:** On a temporary source copy, retain two files and change all
+    type-1 nodes in one file to type 0. Mark one additional node in the other
+    file as type 1. Load the copy without a sidecar and populate Data with
+    both files. Open **Somas** and export the report.
+    **Expected:** The rows show missing and multiple soma status. The report
+    explains that regional measurements are unavailable. Only soma tables
+    and metadata are exported. The regional profile builder still rejects
+    these invalid trees.
+
+For a numerical re-entry check, the synthetic atlas in
+`tests/test_region_report_details.py` has x bands 11, 22, 22, 11 with 10 µm
+spacing. File a runs from x = 5 to x = 35 at y = 10 and z = 15 µm. Its
+single edge contributes two 5 µm segments to 11 and one 20 µm segment to
+22. Excluding 22 keeps the two segments separate and the whole length at
+30 µm. Its terminal carries stored label 33, producing a node-only row
+with one terminus.
+
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-16
+- Updated: 2026-12-21
 - Added: 2026-10-27
 - Notes: The complete interactive napari workflow above has not been exercised.
   Automated tests cover cohort denominators, duplicate display identifiers,

@@ -9,10 +9,8 @@ from napari_neuron_navigator.analysis.region_profile import (
 )
 from napari_neuron_navigator.analysis.region_report import RegionReportSelection
 from tests.arbor_report_fixture import ExampleArbors
-from tests.test_region_profile_stage1 import (
-    _write_source,
-    profile_atlas as profile_atlas,
-)
+from tests.test_region_profile_stage1 import _write_source
+from tests.test_region_profile_stage1 import profile_atlas as profile_atlas  # noqa: PLC0414
 
 
 @pytest.fixture
@@ -67,3 +65,24 @@ def test_arbor_contract(arbor_snapshot):
     ):
         with pytest.raises(ValueError):
             run.validate(changed, "fixture-v1", '{"threshold":1}')
+
+
+def test_read_only_atlas_and_split_selection(arbor_snapshot):
+    selected = replace(
+        arbor_snapshot,
+        split_laterality=True,
+        selections=(
+            RegionReportSelection(1, "ipsilateral"),
+            RegionReportSelection(11, "ipsilateral"),
+            RegionReportSelection(22, "contralateral"),
+        ),
+    )
+    assert selected.selected_buckets() == {
+        (11, "ipsilateral"),
+        (22, "ipsilateral"),
+        (22, "contralateral"),
+    }
+    with pytest.raises(TypeError):
+        selected.atlas.structures[11]["name"] = "mutated"
+    with pytest.raises(ValueError):
+        selected.atlas.annotation[0, 0, 0] = 0

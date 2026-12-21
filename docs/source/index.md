@@ -370,13 +370,27 @@ the current Data table.
 See [UC-021](https://github.com/nimh-dsst/napari-neuron-navigator/blob/main/USE_CASES.md#uc-021-build-and-run-a-compound-regional-profile-query)
 for the repeatable workflow and expected behavior.
 
-The collapsible **Region Report** in **Regions** summarizes either the **Data
-table** cohort or **Selected rows** using the same validated regional profile.
+The collapsible **Region Report** in **Analysis → Regional Analysis** summarizes
+**All Set Members** or **Selected rows** using the same validated regional profile.
 It reports neurite presence, cable length, and reconstructed termini, initially
 sorted by **Cohort present (%)**. Expand the anatomical hierarchy to see direct
 region contributions; collapse a branch to aggregate its descendants, counting
 each neuron once. Optional laterality splitting and **Exclude Regions** retain
-the full cohort as the denominator for means and percentages. Select one or
+the full cohort as the denominator for cohort percentages and the cohort mean.
+The contributor mean divides by the number of neurons present.
+
+**Somas** shows physical hemisphere, atlas lookup, stored annotation, recorded
+size and primary connections. It also reports missing or multiple somas when
+a regional profile cannot be built. **Neuron Regions** compares direct totals
+with **Whole Neurons**. Select a total and choose **Show Connected Segments
+for Selected Total** to inspect separate visits to the region. Exclusions
+leave whole-neuron denominators unchanged. **Export Report…** writes an Excel
+workbook or a ZIP containing CSV tables and JSON metadata. Regional totals
+and connected segments are separate tables with matching file, region and
+laterality keys. Only soma tables and metadata are available without a
+compatible profile.
+
+In **Region Summary**, select one or
 more report rows and click **Tag Neurons in Data** to append region tags to
 their matching cohort neurons, preserving existing Labels and Tags. The action
 opens Data with the Tags column visible. See

@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, Protocol
+
+import numpy as np
 
 from .region_profile import AtlasIdentity, RegionalProfileAtlas, SourceFingerprint
 from .region_report import RegionReportSelection
@@ -35,14 +38,38 @@ class ArborSnapshot:
     split_laterality: bool
     selections: tuple[RegionReportSelection, ...] = ()
 
+    def __post_init__(self):
+        # Give providers a read-only view without copying the full atlas volume
+        # on each tree selection. Copy only hierarchy paths and display fields.
+        if isinstance(self.atlas.structures, MappingProxyType):
+            return
+        labels = {}
+        for region_id, structure in self.atlas.structures.items():
+            path = structure.get("structure_id_path") or ()
+            labels[region_id] = MappingProxyType(
+                {
+                    "id": region_id,
+                    "name": structure.get("name", f"Region {region_id}"),
+                    "acronym": structure.get("acronym", ""),
+                    "structure_id_path": path if isinstance(path, str) else tuple(path),
+                }
+            )
+        frozen = replace(
+            self.atlas,
+            annotation=np.asarray(memoryview(self.atlas.annotation).toreadonly()),
+            structures=labels,
+        )
+        object.__setattr__(frozen, "structures", MappingProxyType(frozen.structures))
+        object.__setattr__(self, "atlas", frozen)
+
     def selected_buckets(self) -> frozenset[tuple[int, str]]:
         """Union of direct region/side keys, including cable-only intersections.
 
         Intersect these keys with the cohort, even when the cohort is empty.
         In combined mode aggregate over sides before returning regional rows.
         """
-        from .region_report import COMBINED_LATERALITY, REPORT_LATERALITIES
         from .region_profile import build_hierarchy_closure
+        from .region_report import COMBINED_LATERALITY, REPORT_LATERALITIES
 
         if not self.selections:
             sides = (
