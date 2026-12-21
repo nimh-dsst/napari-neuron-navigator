@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 
 import numpy as np
@@ -31,6 +32,8 @@ from ..neuron_query import (
 from ..workers import CompoundQueryWorker
 from .neuron_query import NeuronQueryWidget
 from .spatial_query_condition import UnifiedConditionWidget
+
+logger = logging.getLogger(__name__)
 
 
 class UnifiedQueryWidget(QWidget):
@@ -375,6 +378,8 @@ class UnifiedQueryWidget(QWidget):
 
     def _finished(self, result):
         flow, run = self.owner._workflow, self._run
+        if run is None or self.worker is None:
+            return
         try:
             if self.worker._cancel_event.is_set():
                 raise ValueError("Query cancelled; late completion discarded.")
@@ -398,12 +403,19 @@ class UnifiedQueryWidget(QWidget):
             item = flow.publish_query_set(
                 run["request"], result, operation_id=run["operation"]
             )
+            message = f"Saved {item.name}: {len(item.members):,} neurons. Current annotations maintained."
             if table_reference(self.owner) == run["active_set"]:
-                flow.select_saved_set(item)
+                if run["mask_revisions"]:
+                    try:
+                        self.owner._apply_mask_query_set(item)
+                    except Exception as exc:
+                        # Publication is durable even if preparing the scene fails.
+                        logger.exception("Could not display saved mask query")
+                        message += f" Could not display the mask result: {exc}"
+                else:
+                    flow.select_saved_set(item)
             self.owner._neuron_table._refresh_set_controls()
-            self.status.setText(
-                f"Saved {item.name}: {len(item.members):,} neurons. Current annotations maintained."
-            )
+            self.status.setText(message)
             missing = sum(
                 d.get("neurons_missing_requested_types", 0)
                 for d in result.diagnostics.values()

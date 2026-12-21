@@ -788,6 +788,8 @@ class SomaSliceProjector:
 
     def _do_update_projection(self) -> None:
         """Actually perform the soma projection update."""
+        # A synchronous replacement supersedes any pending slice update.
+        self._update_timer.stop()
         if not self._enabled:
             return
 
@@ -881,12 +883,8 @@ class SomaSliceProjector:
         """Update or create the projected soma points layer."""
         layer_name = "Soma Slice Projection"
 
-        if self._projection_layer is None:
-            for layer in self._viewer.layers:
-                if layer.name == layer_name:
-                    self._projection_layer = layer
-                    break
-
+        # The previous projector or a user layer may have the same name.
+        # Only update the layer this projector actually created.
         face_color = colors
         if len(points) == 0:
             if self._all_colors is not None and self._all_colors.size > 0:
