@@ -2,6 +2,90 @@
 
 This repository uses [pixi](https://pixi.sh) as the standard workflow for development, dependency management, launching napari, and running tests.
 
+## Git Workflow and Worktrees
+
+**Only the human maintainer @joshlawrimore opens, merges and tags releases.**
+Agents must never open PRs into `main`, merge or push to `main`, publish tags,
+enable auto-merge or bypass protection. The same login can represent the human
+or an agent. Login access does not confer release authority.
+
+Changing GitHub rulesets, release freezes, bypass lists, teams, permissions or
+other administrative settings requires **separate explicit authorization for
+that specific change**. A task assignment, plan approval or permission to merge
+a feature grants no administrative authority.
+
+### One checkout per task
+
+- The original checkout stays on `dev` for integration and manual testing.
+  GitHub defaults to `main` so always specify the base explicitly.
+- Use one sibling worktree and a unique `feature/<slug>` branch per agent.
+  From the original checkout, substitute a descriptive slug for `my-change`.
+
+  ```bash
+  git fetch origin
+  git worktree add --no-track -b feature/my-change ../napari-neuron-navigator-worktrees/my-change origin/dev
+  cd ../napari-neuron-navigator-worktrees/my-change
+  pixi install --locked
+  pixi run --locked build
+  git worktree list
+  ```
+
+- Check the branch and working directory before editing. Work only in your
+  assigned checkout. Never switch, modify, clean, stash or remove another
+  agent's work. Git refs, configuration and the stash are shared.
+- Verify the local Pixi prefix, executable, editable install and imported module
+  [as described in the release runbook](docs/RELEASING.md#check-the-installation).
+  Never share a writable `.pixi` directory. Prefer synthetic inputs. Treat the
+  original datasets as read-only. Use a private temporary copy when a workflow
+  writes beside the input. Isolate projects, sidecars, generated data, caches
+  and settings. Never commit research data or private paths.
+
+### Coordinate before editing
+
+- Report the assigned branch, affected modules and shared interfaces to the
+  coordinating maintainer. Agree on one owner and merge order for overlapping
+  work. If overlap emerges later, pause that overlap and coordinate first.
+- Serialize dependency changes. One owner updates `pixi.toml`, `pyproject.toml`
+  and the Pixi lockfile as appropriate. Regenerate with Pixi and verify a locked
+  installation. Other agents refresh after integrating the change.
+- Agree on serialization changes before coding. Identify every reader and
+  writer of projects, recipes, provenance, caches, Parquet and exports. Document
+  format versions, migration or rejection behavior and compatibility. Test
+  round trips, legacy inputs and unsupported versions together.
+- Coordinate edits to shared documentation and allocate new use-case IDs
+  together to avoid collisions. Preserve established IDs.
+
+### Feature review and integration
+
+1. Test with Pixi. Publish with `git push --set-upstream origin feature/my-change`.
+   Check `git branch -vv`. Each feature tracks its own remote branch.
+2. Open a PR with `gh pr create --base dev --head feature/my-change`. Use
+   [the PR template](.github/pull_request_template.md) even before it reaches
+   the default branch. Report changes, affected interfaces, compatibility,
+   tests and limitations. Include exactly one standalone declaration such as
+   `Use-Cases: UC-001, UC-009`, `Use-Cases: None - CI configuration only`
+   or `Use-Cases: Unknown`.
+3. Fetch origin and verify `git merge-base --is-ancestor origin/dev HEAD`.
+   When behind, merge `origin/dev` into your feature, resolve conflicts with the
+   relevant owners, rerun tests and push. Wait for green CI and obtain explicit
+   approval from the maintainer for this PR and exact head SHA. New commits
+   invalidate approval.
+4. Immediately before merging, recheck the PR source, destination, local and
+   remote head, current base, checks and freeze status. If frozen, uncertain
+   or stale, stop. Only after approval run
+   `gh pr merge "$PR" --squash --match-head-commit "$APPROVED_HEAD_SHA"`.
+   Agents may keep developing during a freeze.
+5. After GitHub confirms the squash merge, verify the approved head still
+   matches the branch and inspect tracked, untracked and ignored work.
+   Preserve local outputs first. From outside your own clean worktree, use
+   `git worktree remove <path>` without force when retiring it. Squash merges
+   can leave Git reporting an unmerged branch. Preserve it if in doubt.
+
+Follow [the release runbook](docs/RELEASING.md) for manual regression records,
+freeze coordination and recovery. During a release, record results outside the
+checkout so the candidate stays clean. Update historical catalog results
+separately through a feature PR if requested.
+
 ## Critical: `file_id` Is The Only Per-Neuron Key
 
 **`neuron_id` is not unique. Never group, join, or index per-neuron data by it.**
