@@ -123,3 +123,59 @@ def test_guard_numerics_and_cancellation(monkeypatch):
 def test_malformed_tree_is_not_an_unresolved_partition(parents):
     with pytest.raises(RegionProfileValidationError):
         ad.detect_arbors(replace(tree(), parent_ids=np.array(parents)))
+
+
+def test_three_node_tree_with_zero_length_edge_uses_only_sparse_k2(monkeypatch):
+    source = _NeuronData(
+        "three",
+        np.array([700, 20, 5]),
+        np.array([0, 2, 1]),
+        np.array([[4, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=float),
+        np.array([20, 5, -1]),
+        np.zeros(3, dtype=int),
+    )
+    real = ad._embedding
+
+    def checked(graph, k):
+        assert graph.shape == (3, 3) and graph.nnz == 4 and k == 2
+        assert graph[0, 1] == 1
+        return real(graph, k)
+
+    monkeypatch.setattr(ad, "_embedding", checked)
+    detection = ad.detect_arbors(source)
+    assert detection.winner.k == 2
+    assert detection.arbor_ids == (1, 1, 2)
+    assert detection.winner.score == pytest.approx(math.exp(-4))
+
+
+def test_nested_cuts_and_near_tie():
+    # Use explicit candidate partitions so no arbitrary eigenvector rotation
+    # can affect the independent check of the score.
+    w = np.exp(-np.array([1.0, 5.0, 1.0, 5.0 + 1e-8, 1.0]))
+    children = np.arange(1, 6)
+    parents = children - 1
+
+    def score(labels):
+        return ad._candidate(
+            np.array(labels), children, parents, w, len(set(labels))
+        ).score
+
+    first = score([0, 0, 1, 1, 1, 1])
+    second = score([0, 0, 0, 0, 1, 1])
+    assert 0 < first - second < 1e-9
+    assert score([0, 0, 1, 1, 2, 2]) > first
+    tied = ad.ArborDetection(
+        "a", (), (), (ad.Candidate(3, 0.5, 2), ad.Candidate(2, 0.5, 1))
+    )
+    assert tied.winner.k == 2
+
+
+def test_no_skipped_invalid_trees():
+    source = tree()
+    for invalid in (
+        replace(source, node_ids=np.array([80, 7, 7, 31, 2, 101])),
+        replace(source, node_types=np.array([1, 1, 0, 0, 3, 2])),
+        replace(source, coordinates=np.full_like(source.coordinates, np.nan)),
+    ):
+        with pytest.raises(RegionProfileValidationError):
+            ad.detect_arbors(invalid)

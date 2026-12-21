@@ -77,3 +77,47 @@ agreed on this sample. This does not establish equivalence under arbitrary
 eigenvalue multiplicities or predict performance on a full reconstruction
 dataset. Review score distributions, disconnected labels, coverage and 3D
 geometry on representative data before scaling up.
+
+## Sidecar and report semantics
+
+**Build Arbor Profile** is an explicit, cancellable whole-source operation.
+Plan for temporary staging space on the same filesystem. The builder reads
+complete trees in bounded batches, checks node, terminal and cable totals,
+then atomically replaces `<source>.arbor_profile.parquet` on success.
+Changing cohort, exclusions or selection only changes the read query.
+A compatible regional profile is needed for the report. Its v1 schema and
+its build action remain independent.
+
+The only writer is `build_arbor_profile`. The inspector and the lazy DuckDB
+view validate v1 metadata under `napari_neuron_navigator.arbor_profile_json`.
+The metadata records source identity, atlas identity including geometry,
+algorithm and parameters, creation time, cable allocation method, counts by k,
+noncontiguous results and unresolved reasons. Unsupported, missing or stale
+profiles require a rebuild. No migration of earlier regional files, projects,
+recipes or provenance is required. Moving unchanged source and sidecar
+together is supported through content verification.
+
+Each direct (file_id, arbor_id, region_id, laterality, compartment) bucket
+stores the list of source node IDs, node and terminal counts, and cable in µm.
+Every node belongs to exactly one bucket. The soma belongs to arbor 1.
+Remaining IDs follow the minimum source node ID in each partition.
+A connection belongs to the child's arbor, and exact voxel traversal
+allocates the cable to every region and side crossed. A cable-only bucket
+has an empty node list. Region 0 covers outside or unmapped portions.
+Termini are non-soma leaves of the original whole tree. No cut generates a
+new terminus. A connected regional segment and a neuronal arbor have
+independent identifiers.
+
+The v1 report provider supplies the same snapshot to the table and export
+readers. Whole-arbor rows cover all neurites of each matching arbor, even
+outside the selected region. Regional rows include only selected direct
+buckets. Counts omit soma nodes in both views. Soma membership is explicit.
+**Coverage** accounts for each cohort file independently of the displayed
+regions. A resolved neuron with no selected intersections contributes no
+arbor rows. Zero denotes a known absence of measurable neurite arbors.
+Unavailable means the profile lacks the file. Unresolved means detection
+could not be scored. Unresolved buckets retain the original node IDs and
+measurements with null arbor IDs and a reason. Use the resolved subset
+for comparisons with UC-024. Selecting an arbor reads its complete
+membership on demand. The temporary highlight is excluded from saved
+layers and from soma refresh operations.

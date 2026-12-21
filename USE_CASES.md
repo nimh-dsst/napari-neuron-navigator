@@ -64,6 +64,7 @@ Unless a use case says otherwise:
 | [UC-027](#uc-027-save-reproducible-neuron-set-revisions-and-compare-spatial-regions) | Save immutable set recipes, subtract sets to find unique members, recall and rebuild them, and compare spatial regions | Not run |
 | [UC-033](#uc-033-display-atlas-references-while-editing-masks) | Display an atlas background, selected region segmentation, and meshes in the Mask Editor | Not run |
 | [UC-034](#uc-034-view-voxel-overlap-and-convert-it-to-masks) | View total node counts and distinct neuron coverage in shared atlas voxels, then threshold either heatmap into a mask | Not run |
+| [UC-035](#uc-035-inspect-neuronal-arbors-across-regions) | Build a whole-source arbor profile, inspect regional contributions and highlight an arbor in 3D | Not run |
 
 ### UC-001: Download an Allen Mouse Atlas
 
@@ -4443,6 +4444,61 @@ effect, so shrinking the displayed cohort does not reclassify its neurons.
   grid boundaries, filters, and the Qt workflow through Tools to saved masks.
   The exclusion workflow was updated on **2026-12-08**. Human inspection of
   the atlas-aligned display remains to be performed.
+
+### UC-035: Inspect Neuronal Arbors Across Regions
+
+**Capability**
+
+Find which parts of a reconstructed neuron contribute to each region and
+follow one arbor across anatomical boundaries. An arbor is a whole-tree
+partition. A connected regional segment in UC-024 has its own identity.
+See the [method and validation notes](docs/arbor_detection.md) for the
+effect of sampling and the preference for small numbers of arbors.
+
+**Prerequisites**
+
+- Use a private, writable copy of a region-annotated Parquet with the
+  matching atlas and regional profile from UC-024. To keep the first build
+  small, copy complete trees for two distinct `file_id` values sharing a
+  display ID, including a cable crossing a region with no sampled node.
+  Include a third, two-node tree for an unresolved example. Rebuild the
+  regional profile for this copy. Keep the original dataset read-only.
+- Load these neurons in Data. Display existing traces and soma labels in
+  recognizable colors. Open **Analysis → Regional Analysis → Region Report**.
+
+**Steps and expected results**
+
+1. Select a single Data row and choose **Selected rows**. In **Arbors**,
+   click **Build Arbor Profile**. Progress covers the complete source.
+   A successful build creates `<source>.arbor_profile.parquet` beside the
+   input. Only the chosen file contributes to the displayed results.
+2. Choose **All Set Members** and then **Coverage**. Verify distinct file
+   identities and an unresolved two-node file with reason `too_few_nodes`.
+   The file contributes no invented arbor. The profile timestamp stays fixed.
+3. Select the crossing region in the report and choose **Arbor regions**.
+   Expect positive cable with zero nodes for the cable-only crossing. Check
+   side splits, exclusions and overlapping parent and child selections.
+   Compare summed regional measurements with UC-024 for resolved files
+   using neurite contributions only. Choose **Arbors** to see each matching
+   file and arbor once with its whole measurements and soma flag.
+4. Select an arbor and click **Show Arbor in 3D**. Check the complete arbor
+   against the trace, including cable outside the selected region. A cut edge
+   belongs to the child. Point markers identify actual members. Change to
+   another neuron with the same display ID and verify the highlight follows
+   the correct file. **Clear Arbor Highlight** removes only the temporary
+   highlight. Existing soma colors, traces and unrelated layers remain intact.
+5. Start a rebuild and click **Cancel** before it finishes. Verify that the
+   previous profile is still usable. Change selections rapidly and confirm
+   only the current report appears. Reopen the project and check that the
+   profile is reused and highlights have disappeared. Temporarily move the
+   private arbor sidecar away and refresh. UC-024 remains usable and the
+   panel offers to build the missing profile.
+
+**Manual verification**
+
+- Status: **Not run**
+- Last verified: Never
+- Date recorded: **2026-12-21**
 
 ## Use-Case Template
 

@@ -167,3 +167,38 @@ def test_relocation_stale_and_unsupported(arbor_source, profile_atlas, tmp_path)
     for protected in [moved, rp.default_region_profile_path(moved)]:
         with pytest.raises(ValueError, match="cannot replace"):
             ap.build_arbor_profile(moved, profile_atlas, output_path=protected)
+
+
+def test_split_laterality_reconciles_outside_and_midline(arbor_source, profile_atlas):
+    frame = pd.read_parquet(arbor_source)
+    # Both cells include the same childless nodes and cross the midline.
+    frame.loc[frame.node_id.isin([2, 31, 101, 22]), "z"] = 75.0
+    frame.loc[frame.node_id == 900, "z"] = 60.0
+    frame.to_parquet(arbor_source, index=False)
+    ap.build_arbor_profile(arbor_source, profile_atlas)
+    rp.build_region_profile(arbor_source, profile_atlas)
+    with duckdb.connect() as con:
+        ap.register_arbor_profile(
+            con,
+            ap.default_arbor_profile_path(arbor_source),
+            source_path=arbor_source,
+            atlas=profile_atlas,
+        )
+        rp.register_region_profile(
+            con,
+            rp.default_region_profile_path(arbor_source),
+            source_path=arbor_source,
+            atlas=profile_atlas,
+        )
+        assert con.execute("""
+            SELECT DISTINCT laterality FROM arbor_profile ORDER BY laterality
+        """).fetchall() == [("contralateral",), ("ipsilateral",), ("midline",)]
+        assert not con.execute("""
+            WITH a AS (SELECT file_id,region_id,laterality,compartment,
+                    sum(node_count) n,sum(cable_length_um) c,sum(terminus_count) t
+                FROM arbor_profile GROUP BY ALL)
+            SELECT * FROM a FULL OUTER JOIN region_profile r
+            USING(file_id,region_id,laterality,compartment)
+            WHERE n IS DISTINCT FROM node_count OR t IS DISTINCT FROM terminus_count
+               OR abs(c - cable_length_um)>1e-9
+        """).fetchall()
