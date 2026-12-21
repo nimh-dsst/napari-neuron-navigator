@@ -4912,7 +4912,7 @@ def test_add_and_annotate_search_appends_references_then_ranked_hits() -> None:
     )
 
 
-def test_add_heatmap_menu_exposes_single_and_individual_actions(
+def test_add_heatmap_menu_exposes_selected_neuron_and_cluster_actions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(
@@ -4922,10 +4922,12 @@ def test_add_heatmap_menu_exposes_single_and_individual_actions(
     )
     single = MagicMock()
     individual = MagicMock()
+    clusters = MagicMock()
     widget = types.SimpleNamespace(
         _add_selected_heatmap_btn=_DummyMenuButton("Add Heatmap"),
         _add_selected_neurons_heatmap=single,
         _add_selected_neurons_individual_heatmaps=individual,
+        _add_all_cluster_heatmaps=clusters,
     )
 
     NeuronViewerWidget._configure_selected_heatmap_menu(widget)
@@ -4934,11 +4936,14 @@ def test_add_heatmap_menu_exposes_single_and_individual_actions(
     assert [action.text for action in widget._add_selected_heatmap_menu.actions] == [
         "Single Heatmap",
         "Individual Heatmaps",
+        "All Cluster Heatmaps",
     ]
     widget._add_single_heatmap_action.triggered.emit(False)
     widget._add_individual_heatmaps_action.triggered.emit(False)
+    widget._add_all_cluster_heatmaps_action.triggered.emit(False)
     single.assert_called_once_with(False)
     individual.assert_called_once_with(False)
+    clusters.assert_called_once_with(False)
 
 
 def _selected_heatmap_action_widget(table, atlas=None):

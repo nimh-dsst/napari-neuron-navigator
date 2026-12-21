@@ -162,6 +162,8 @@ class _HeatmapRequest:
     depth_axis: int
     assignment_id: str | None = None
     assignment_name: str | None = None
+    cluster_color: tuple[float, ...] | None = None
+    rebuild_source_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -437,7 +439,7 @@ class AnalysisTabWidget(QWidget):
         self._active_heatmap_total: int = 0
         self._active_heatmap_index: int = 0
         self._heatmap_batch_mode: bool = False
-        self._preserve_existing_heatmap_layers: bool = False
+        self._cluster_heatmap_source: tuple[str | None, BrainGlobeAtlas] | None = None
         self._slice_projector = None
         self._dataset_region_ids: set[int] = set()
         self._dataset_node_types: tuple[int, ...] = ()
@@ -604,14 +606,14 @@ class AnalysisTabWidget(QWidget):
         self._run_corr_btn.setEnabled(
             ready and not busy and bool(self._clustering_name_input.text().strip())
         )
-        self._run_heat_btn.setEnabled(ready and not busy)
+        heatmap_ready = ready and self._worker_thread is None
+        self._run_heat_btn.setEnabled(heatmap_ready)
         self._update_overlap_button_state()
         dendrite_scan = getattr(self, "_voxel_dendrite_scan_btn", None)
         if dendrite_scan is not None:
             dendrite_scan.setEnabled(ready and not busy)
         has_cluster_heatmap_options = (
-            ready
-            and not busy
+            heatmap_ready
             and getattr(self, "_heat_cluster_combo", None) is not None
             and self._heat_cluster_combo.count() > 1
         )
@@ -643,6 +645,17 @@ class AnalysisTabWidget(QWidget):
 
     def _setup_ui(self) -> None:
         outer_layout = QVBoxLayout(self)
+
+        # Keep status visible even when the controls below are scrolled.
+        self._progress_section = CollapsibleSection("Progress", expanded=True)
+        progress_layout = self._progress_section.content_layout()
+        self._progress_label = QLabel("")
+        self._progress_label.setWordWrap(True)
+        progress_layout.addWidget(self._progress_label)
+        self._progress_bar = QProgressBar()
+        self._progress_bar.setVisible(False)
+        progress_layout.addWidget(self._progress_bar)
+        outer_layout.addWidget(self._progress_section)
 
         self._scroll_area = QScrollArea()
         self._scroll_area.setWidgetResizable(True)
@@ -1180,19 +1193,6 @@ class AnalysisTabWidget(QWidget):
         heat_layout.addLayout(heat_action_row)
 
         layout.addWidget(self._heatmap_section)
-
-        # --- Progress bar ---
-        self._progress_section = CollapsibleSection(
-            "Progress",
-            expanded=True,
-        )
-        progress_layout = self._progress_section.content_layout()
-        self._progress_label = QLabel("")
-        progress_layout.addWidget(self._progress_label)
-        self._progress_bar = QProgressBar()
-        self._progress_bar.setVisible(False)
-        progress_layout.addWidget(self._progress_bar)
-        layout.addWidget(self._progress_section)
 
         # --- Matplotlib canvas for clustermap ---
         self._clustermap_section = CollapsibleSection(
@@ -2831,7 +2831,7 @@ class AnalysisTabWidget(QWidget):
         if self._db is None or self._atlas is None:
             return
 
-        if self._worker_thread is not None and self._worker_thread.isRunning():
+        if self._worker_thread is not None:
             return
 
         request = self._selected_heatmap_request()
@@ -2840,26 +2840,23 @@ class AnalysisTabWidget(QWidget):
 
         self._start_heatmap_requests([request], batch_mode=False)
 
-    def _run_all_cluster_heatmaps(self) -> None:
-        """Queue heatmaps for every cluster shown in the dropdown."""
-        if self._db is None or self._atlas is None:
-            return
-
-        if self._worker_thread is not None and self._worker_thread.isRunning():
-            return
+    def _run_all_cluster_heatmaps(self) -> str | None:
+        """Queue the active assignment, returning any start error to Data."""
+        if self._db is None:
+            return "Load a neuron Parquet before creating cluster heatmaps."
+        if self._atlas is None:
+            return "Load an atlas before creating cluster heatmaps."
+        # The queue owns the thread until its finished slot has run, including
+        # the interval after isRunning() turns false.
+        if self._worker_thread is not None:
+            return "Wait for the current Analysis operation to finish."
 
         requests = self._all_cluster_heatmap_requests()
         if not requests:
-            self._progress_label.setText(
-                "Run clustering before adding cluster heatmaps."
-            )
-            return
+            return self._progress_label.text()
 
-        self._start_heatmap_requests(
-            requests,
-            batch_mode=True,
-            preserve_existing_layers=True,
-        )
+        self._start_heatmap_requests(requests, batch_mode=True)
+        return None
 
     def _current_heatmap_region_filter(
         self,
@@ -2952,9 +2949,16 @@ class AnalysisTabWidget(QWidget):
         )
 
         assignment = None
+        cluster_color = None
         if request_cluster is not None:
             store = self.__dict__.get("_cluster_assignment_store")
             assignment = getattr(store, "active", None)
+            colors = (
+                assignment.label_colors
+                if assignment is not None
+                else getattr(self, "_cluster_label_colors", {})
+            )
+            cluster_color = tuple(colors.get(request_cluster, (0.5, 0.5, 0.5, 1.0)))
 
         return _HeatmapRequest(
             selected_region_id=selected_region_id,
@@ -2970,6 +2974,7 @@ class AnalysisTabWidget(QWidget):
                 str(assignment.assignment_id) if assignment is not None else None
             ),
             assignment_name=(str(assignment.name) if assignment is not None else None),
+            cluster_color=cluster_color,
         )
 
     def _selected_heatmap_request(self) -> _HeatmapRequest | None:
@@ -2981,7 +2986,13 @@ class AnalysisTabWidget(QWidget):
         return self._build_heatmap_request(cluster_label)
 
     def _all_cluster_heatmap_labels(self) -> list[int]:
-        """Return all concrete cluster labels shown in the heatmap dropdown."""
+        """Use the full active assignment, including restored and sparse runs."""
+        store = self.__dict__.get("_cluster_assignment_store")
+        if store is not None:
+            assignment = store.active
+            return sorted(set(assignment.assignments.values())) if assignment else []
+
+        # Standalone Analysis widgets can still hold an unpersisted result.
         labels: list[int] = []
         seen: set[int] = set()
         combo = getattr(self, "_heat_cluster_combo", None)
@@ -3063,17 +3074,24 @@ class AnalysisTabWidget(QWidget):
 
     def _all_cluster_heatmap_requests(self) -> list[_HeatmapRequest]:
         """Return heatmap requests for every cluster-specific option."""
+        labels = self._all_cluster_heatmap_labels()
+        if not labels:
+            self._progress_label.setText(
+                "Run clustering or select an assignment with clusters first."
+            )
+            return []
         depth_axis = self._current_depth_axis()
         depth_bin_factor = self._depth_bin_spin.value()
         requests: list[_HeatmapRequest] = []
-        for cluster_label in self._all_cluster_heatmap_labels():
+        for cluster_label in labels:
             request = self._build_heatmap_request(
                 cluster_label,
                 depth_axis=depth_axis,
                 depth_bin_factor=depth_bin_factor,
             )
-            if request is not None:
-                requests.append(request)
+            if request is None:
+                return []
+            requests.append(request)
         return requests
 
     def _start_heatmap_requests(
@@ -3081,7 +3099,6 @@ class AnalysisTabWidget(QWidget):
         requests: list[_HeatmapRequest],
         *,
         batch_mode: bool,
-        preserve_existing_layers: bool = False,
     ) -> None:
         """Start one or more heatmap requests in sequence."""
         if not requests:
@@ -3093,10 +3110,8 @@ class AnalysisTabWidget(QWidget):
         self._active_heatmap_total = len(requests)
         self._active_heatmap_index = 0
         self._heatmap_batch_mode = bool(batch_mode)
-        self._preserve_existing_heatmap_layers = bool(preserve_existing_layers)
-        self._progress_bar.setVisible(True)
-        self._progress_bar.setRange(0, 0)
-        self._update_button_states()
+        if requests[0].cluster_label is not None:
+            self._cluster_heatmap_source = (self._parquet_path, self._atlas)
         self._start_next_heatmap_request()
 
     def _start_next_heatmap_request(self) -> None:
@@ -3110,9 +3125,10 @@ class AnalysisTabWidget(QWidget):
         self._current_heatmap_request = request
         self._active_heatmap_index = len(self._completed_heatmap_requests) + 1
 
+        path, atlas = self._cluster_heatmap_source or (self._parquet_path, self._atlas)
         worker = HeatmapWorker(
-            parquet_path=self._parquet_path,
-            atlas=self._atlas,
+            parquet_path=path,
+            atlas=atlas,
             region_ids=(
                 list(request.region_ids) if request.region_ids is not None else None
             ),
@@ -3150,9 +3166,8 @@ class AnalysisTabWidget(QWidget):
             self._progress_label.setText("Building heatmap volume...")
         self._progress_bar.setVisible(True)
         self._progress_bar.setRange(0, 0)
-        self._update_button_states()
-
         thread.start()
+        self._update_button_states()
 
     def _on_progress(self, step_name: str, current: int, total: int) -> None:
         """Handle progress updates from workers."""
@@ -3360,7 +3375,28 @@ class AnalysisTabWidget(QWidget):
         if request is None:
             return
 
-        layer = self._add_analysis_heatmap_layer(volume, request)
+        source = getattr(self, "_cluster_heatmap_source", None)
+        if source is not None:
+            path, atlas = source
+            if self._parquet_path != path or self._atlas is not atlas:
+                self._pending_heatmap_requests.clear()
+                self._completed_heatmap_requests.clear()
+                self._last_heatmap_requests.clear()
+                self._progress_label.setText(
+                    "Stopped cluster heatmaps because the Parquet or atlas changed."
+                )
+                return
+
+        if request.rebuild_source_id is not None:
+            layer = self._refresh_cluster_heatmap_layer(volume, request)
+            if layer is None:
+                return  # Removed while the rebuild was in flight.
+        else:
+            layer = self._add_analysis_heatmap_layer(volume, request)
+            if request.cluster_label is not None:
+                request = replace(
+                    request, rebuild_source_id=layer.metadata["comparison_source_id"]
+                )
         self._completed_heatmap_requests.append(request)
         self._heatmap_layer = layer
 
@@ -3378,6 +3414,9 @@ class AnalysisTabWidget(QWidget):
 
     def _heatmap_layer_name(self, request: _HeatmapRequest) -> str:
         """Return the napari layer name for one heatmap request."""
+        if request.cluster_label is not None:
+            return f"{request.assignment_name or 'Cluster'} {request.cluster_label}"
+
         region_part = (
             f" {request.selected_region_acronym}"
             if request.selected_region_acronym
@@ -3391,9 +3430,42 @@ class AnalysisTabWidget(QWidget):
         if request.soma_radius_um is not None:
             filter_parts.append(f"{request.soma_radius_um:g} μm soma radius")
         filter_part = f" ({', '.join(filter_parts)})" if filter_parts else ""
-        if request.cluster_label is None:
-            return f"Node Count{region_part}{filter_part} Heatmap"
-        return f"Cluster {request.cluster_label}{region_part}{filter_part} Heatmap"
+        return f"Node Count{region_part}{filter_part} Heatmap"
+
+    def _cluster_heatmap_target(self, source_id: str | None):
+        """Derived heatmaps may retain their Analysis source's comparison ID."""
+        from ..comparison import comparison_source_id
+
+        if source_id is None:
+            return None
+        for layer in self._viewer.layers:
+            if (
+                comparison_source_id(layer) == source_id
+                and layer.metadata.get("heatmap_kind") == "analysis"
+            ):
+                return layer
+        return None
+
+    def _refresh_cluster_heatmap_layer(
+        self, volume: np.ndarray, request: _HeatmapRequest
+    ):
+        """Re-bin the exact layer from the last run, even after a rename."""
+        layer = self._cluster_heatmap_target(request.rebuild_source_id)
+        if layer is None:
+            return None
+        limits = _analysis_heatmap_contrast_limits(volume)
+        layer.metadata["depth_axis"] = request.depth_axis
+        layer.metadata["comparison_filter_signature"] = {
+            **layer.metadata["comparison_filter_signature"],
+            "depth_axis": request.depth_axis,
+        }
+        layer.metadata["heatmap_contrast_limits"] = limits
+        scale = [1.0, 1.0, 1.0]
+        scale[request.depth_axis] = float(request.depth_bin_factor)
+        layer.scale = scale
+        layer.data = volume
+        _apply_analysis_heatmap_contrast_limits(layer, limits)
+        return layer
 
     def _add_analysis_heatmap_layer(
         self,
@@ -3404,7 +3476,7 @@ class AnalysisTabWidget(QWidget):
         extra_metadata: dict | None = None,
         colormap=None,
     ):
-        """Add one analysis heatmap layer, replacing it unless preservation is on."""
+        """Preserve existing layers for both single and batch cluster builds."""
         from napari.utils.colormaps import Colormap
 
         layer_name = layer_name or self._heatmap_layer_name(request)
@@ -3412,9 +3484,7 @@ class AnalysisTabWidget(QWidget):
 
         if colormap is None:
             if request.cluster_label is not None:
-                rgba = getattr(self, "_cluster_label_colors", {}).get(
-                    request.cluster_label, [0.5, 0.5, 0.5, 1.0]
-                )
+                rgba = request.cluster_color or (0.5, 0.5, 0.5, 1.0)
                 colormap = Colormap(
                     colors=[[0, 0, 0, 0], [rgba[0], rgba[1], rgba[2], 1.0]],
                     name=f"cluster_{request.cluster_label}",
@@ -3422,7 +3492,7 @@ class AnalysisTabWidget(QWidget):
             else:
                 colormap = "hot"
 
-        if getattr(self, "_preserve_existing_heatmap_layers", False):
+        if request.cluster_label is not None:
             existing_names = {
                 str(getattr(layer, "name", "")) for layer in self._viewer.layers
             }
@@ -3539,7 +3609,7 @@ class AnalysisTabWidget(QWidget):
         self._active_heatmap_total = 0
         self._active_heatmap_index = 0
         self._heatmap_batch_mode = False
-        self._preserve_existing_heatmap_layers = False
+        self._cluster_heatmap_source = None
         self._progress_bar.setVisible(False)
         if batch_mode and completed_count > 0:
             suffix = "" if completed_count == 1 else "s"
@@ -3558,7 +3628,7 @@ class AnalysisTabWidget(QWidget):
         self._active_heatmap_total = 0
         self._active_heatmap_index = 0
         self._heatmap_batch_mode = False
-        self._preserve_existing_heatmap_layers = False
+        self._cluster_heatmap_source = None
         self._on_error(message)
 
     def _on_error(self, message: str) -> None:
@@ -4185,13 +4255,15 @@ class AnalysisTabWidget(QWidget):
         """Rebuild heatmap when the user reorders axes in napari."""
         if not self._last_heatmap_requests:
             return
-        if self._worker_thread is not None and self._worker_thread.isRunning():
+        if self._worker_thread is not None:
             return
         if self._db is None or self._atlas is None:
             return
         updated_requests = [
             replace(request, depth_axis=self._current_depth_axis())
             for request in self._last_heatmap_requests
+            if request.rebuild_source_id is None
+            or self._cluster_heatmap_target(request.rebuild_source_id) is not None
         ]
         self._start_heatmap_requests(
             updated_requests,

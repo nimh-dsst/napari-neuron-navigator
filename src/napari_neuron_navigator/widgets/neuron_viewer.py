@@ -2044,7 +2044,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         layout.addStretch()
 
     def _configure_selected_heatmap_menu(self) -> None:
-        """Attach the combined and individual actions to Add Heatmap."""
+        """Offer selected-neuron heatmaps and the active assignment's batch."""
         self._add_selected_heatmap_menu = QMenu(self._add_selected_heatmap_btn)
         self._add_single_heatmap_action = self._add_selected_heatmap_menu.addAction(
             "Single Heatmap"
@@ -2058,7 +2058,25 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._add_individual_heatmaps_action.triggered.connect(
             self._add_selected_neurons_individual_heatmaps
         )
+        self._add_all_cluster_heatmaps_action = (
+            self._add_selected_heatmap_menu.addAction("All Cluster Heatmaps")
+        )
+        self._add_all_cluster_heatmaps_action.triggered.connect(
+            self._add_all_cluster_heatmaps
+        )
         self._add_selected_heatmap_btn.setMenu(self._add_selected_heatmap_menu)
+
+    def _add_all_cluster_heatmaps(self, _checked: bool = False) -> None:
+        """Delegate to Analysis at trigger time, after both tabs are built."""
+        if self._selected_heatmap_running() or self._search_heatmap_running():
+            message = "Wait for the current neuron heatmap request to finish."
+        elif self._db is not None and not self._analysis_tab.isEnabled():
+            message = "Analysis is unavailable. Check the project status and try again."
+        else:
+            message = self._analysis_tab._run_all_cluster_heatmaps()
+        self._render_status_label.setText(
+            message or "Cluster heatmaps started. See Progress in Analysis."
+        )
 
     def _configure_clear_layers_menu(self) -> None:
         """Choose which Data neuron layers to clear from the scene."""
@@ -2399,8 +2417,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("Create mode:"))
         self._tools_create_mode_combo = QComboBox()
-        self._tools_create_mode_combo.addItem("Separate layers", "separate")
-        self._tools_create_mode_combo.addItem("Merged layer", "merged")
+        self._tools_create_mode_combo.addItem("Separate heatmaps", "separate")
+        self._tools_create_mode_combo.addItem("Merged heatmap", "merged")
         self._tools_create_mode_combo.currentIndexChanged.connect(
             self._update_tools_controls
         )
@@ -2423,7 +2441,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._mask_sigma_units_label.setWordWrap(True)
         blur_layout.addWidget(self._mask_sigma_units_label)
 
-        self._create_blur_btn = QPushButton("Create Blurred Layer")
+        self._create_blur_btn = QPushButton("Create Blurred Heatmap")
         self._create_blur_btn.clicked.connect(self._create_blurred_layers_from_heatmaps)
         blur_layout.addWidget(self._create_blur_btn)
 
@@ -6199,14 +6217,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
     def _create_blurred_layers_from_heatmaps(self) -> None:
         """Create blurred image layers from the selected heatmaps."""
         if self._atlas is None:
-            message = "Load an atlas before creating blurred heatmap layers."
+            message = "Load an atlas before creating blurred heatmaps."
             self._tools_status_label.setText(message)
             show_warning(message)
             return
 
         selected_layers = self._selected_heatmap_layers()
         if not selected_layers:
-            message = "Select at least one eligible heatmap layer."
+            message = "Select at least one eligible heatmap."
             self._tools_status_label.setText(message)
             return
 
@@ -6244,9 +6262,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                     )
         except Exception as e:
             logger.error("Failed to create blurred heatmap layers: %s", e)
-            self._tools_status_label.setText(
-                f"Failed to create blurred heatmap layers: {e}"
-            )
+            self._tools_status_label.setText(f"Failed to create blurred heatmaps: {e}")
             return
 
         self._refresh_heatmap_layer_list()
@@ -6257,7 +6273,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             int(np.any(np.asarray(layer.data) > 0)) for layer in created_layers
         )
         self._tools_status_label.setText(
-            f"Created {len(created_layers)} blurred layer(s); {nonempty} contain nonzero voxels."
+            f"Created {len(created_layers)} blurred heatmap(s). "
+            f"{nonempty} contain nonzero voxels."
         )
 
     def _create_region_isolated_heatmaps(self) -> None:

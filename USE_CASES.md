@@ -42,7 +42,7 @@ Unless a use case says otherwise:
 | [UC-005](#uc-005-view-selected-allen-isocortex-layers-as-a-flatmap-projection-or-stack) | View selected Allen-layer node counts as one projection or a compact stack | Not run |
 | [UC-006](#uc-006-inspect-and-query-custom-isocortex-layer-regions) | Inspect and query exact terminal regions grouped by Isocortex layer | Not run |
 | [UC-007](#uc-007-refine-and-save-multiple-cluster-assignments) | Preserve a soma clustering and refine selected neurons with a second method | Not run |
-| [UC-008](#uc-008-create-combined-individual-and-enhanced-neuron-heatmaps) | Create combined or individual heatmaps and enhance fine projections in selected layers | Not run |
+| [UC-008](#uc-008-create-combined-individual-and-enhanced-neuron-heatmaps) | Create combined, individual or cluster heatmaps, enhance fine projections and blur heatmaps | Not run |
 | [UC-009](#uc-009-start-automatically-save-and-reopen-a-project) | Configure quick startup, keep temporary work, autosave recipes and reopen verified data | Not run |
 | [UC-010](#uc-010-identify-axon-termini-and-prune-neurons-lacking-them) | Locate termini as childless axon-typed nodes, then select and remove the neurons that have none (see the annotation caution) | Partially run |
 | [UC-011](#uc-011-view-a-depth-free-2d-flatmap-and-per-neuron-vector-traces) | View a plain flatmap with no depth axis as a 2D heatmap or per-neuron vector traces, and place somas in the current render's space | Not run |
@@ -1041,6 +1041,9 @@ automatically assigned distinct palette colors so its rendered neurons, table
 swatches, and heatmaps remain visually associated. One or more heatmaps can be
 selected in **Tools** and given the minimum supported gamma to make faint,
 fine projections easier to see without changing the underlying voxel data.
+For comparisons across clustering runs, the user can also create one heatmap
+per cluster of the active assignment from either Data or Analysis. The names
+identify the run and cluster even when different runs use the same numbers.
 
 **Prerequisites**
 
@@ -1051,22 +1054,30 @@ fine projections easier to see without changing the underlying voxel data.
 - To exercise the memory warning, use an atlas resolution and selected-neuron
   count whose displayed estimate exceeds 1 GiB.
 - Start from a clean napari session with the **Neuron Navigator** plugin open.
+- For steps 11–15 use a private project with two named assignments as in
+  UC-007. Use at least two clusters per assignment, including cluster 1 in
+  both. Record each assignment's name, cluster colors and member `file_id`
+  values. Include a neuron outside the second assignment and a region
+  containing nodes from both runs. Use a cohort large enough to observe
+  progress. Record the atlas, resolution and source Parquet.
 
 **Steps and expected results**
 
 1. **Action:** Open **Data** > **Selected Neurons**, click **Add Heatmap**, and
    inspect its menu before loading a neuron Parquet.
-   **Expected:** The menu contains exactly **Single Heatmap** and **Individual
-   Heatmaps**. Choosing either option reports **Load a neuron Parquet before
-   creating a heatmap** and creates no layer.
+   **Expected:** The menu offers **Single Heatmap**, **Individual Heatmaps**
+   and **All Cluster Heatmaps**. Each action asks for a neuron Parquet in
+   Data and creates no layer.
 2. **Action:** Load the test neuron Parquet, add its four neurons to **Selected
    Neurons**, leave the atlas unloaded, select three rows, and choose **Add
-   Heatmap** > **Single Heatmap**. Then clear the table selection and try the
-   action again after loading the atlas.
+   Heatmap** > **Single Heatmap**, then **All Cluster Heatmaps**. Clear
+   the table selection, load the atlas and repeat both actions before
+   creating a cluster assignment.
    **Expected:** Without an atlas, the first attempt reports **Load an atlas
-   before creating a neuron heatmap**. With no selected rows, the second attempt
+   before creating a neuron heatmap**. With no selected rows, **Single Heatmap**
    reports **Select at least one neuron row to create a heatmap**. Neither
-   attempt creates a layer.
+   attempt creates a layer. The cluster action reports the missing atlas
+   and then asks for clustering or an assignment. No worker starts.
 3. **Action:** Give the three cohort neurons visibly different colors with
    their color swatches, select their rows, and choose **Add Heatmap** >
    **Single Heatmap**.
@@ -1127,12 +1138,49 @@ fine projections easier to see without changing the underlying voxel data.
     does not affect the unselected control. Reset restores gamma `1.00` on every
     selected heatmap. If the project is saved and reopened, each saved
     heatmap's current gamma is restored.
+11. **Action:** Activate the first **Cluster assignment** in Data. In
+    **Analysis → Node Count Heatmap**, choose **Cluster 1**, set **Depth bin
+    factor** to 1 and click **Build Heatmap Volume**. Repeat after selecting
+    a represented region in **Select Heatmap Region**.
+    **Expected:** For a run named `Soma comparison` the new layers are
+    `Soma comparison 1` and `Soma comparison 1 (2)`. Both remain visible
+    in the layer list. The second respects the region filter. Earlier
+    heatmaps remain intact.
+12. **Action:** Click **Clear Selection** in **Select Heatmap Region**.
+    Set **Cluster filter** to **All neurons** and click **Add All Cluster
+    Heatmaps**. Scroll down in Analysis during the build.
+    **Expected:** **Progress** stays at the top. One new heatmap appears
+    per assigned cluster, using its color and number. No population or
+    unassigned heatmap appears. Only name collisions get numbered suffixes.
+13. **Action:** Activate the second assignment. Select just one row in Data,
+    choose **Add Heatmap → All Cluster Heatmaps** and try the action again
+    while it runs. Switch back to the first assignment during this batch.
+    Then repeat the second assignment's batch with no rows selected.
+    **Expected:** Data points to **Analysis → Progress** and reports a busy
+    Analysis operation on the second attempt. Each completed batch uses
+    the second assignment's original name, membership, filters and colors
+    for every cluster, independent of selection. Previous layers remain.
+14. **Action:** In **Tools → Heatmap Sources** select two native-grid
+    cluster heatmaps. Open **Blur Generation**, choose **Separate heatmaps**
+    and click **Create Blurred Heatmap**. Reselect the same sources and
+    repeat with **Merged heatmap**.
+    **Expected:** The first action creates two blurred heatmaps. The second
+    creates one from the sum. The two sources remain unchanged.
+15. **Action:** Set **Depth bin factor** to 2, run another cluster batch,
+    rename a new layer and reorder the slicing axis in napari. After the
+    rebuild, use **Save Project** and **Open Project...** in a fresh session.
+    Run **All Cluster Heatmaps** again.
+    **Expected:** The latest batch re-bins along the new axis without
+    duplicating layers or replacing earlier copies. Saved names, including
+    the custom name, survive reopening. The restored assignment can build
+    heatmaps without rerunning clustering.
 
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never
-- Notes: None
+- Updated: 2026-12-21
+- Notes: Automated widget checks do not establish the visual result in napari.
 
 ### UC-009: Start, Automatically Save, and Reopen a Project
 
