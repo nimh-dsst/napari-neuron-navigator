@@ -32,6 +32,66 @@ def start(owner, tmp_path):
     owner._load_parquet_path(source)
 
 
+def test_query_result_colors_follow_settings_and_stay_with_each_set(
+    owner, qt_app, tmp_path, monkeypatch
+):
+    import numpy as np
+
+    from napari_neuron_navigator.neuron_palette import neuron_palette
+    from napari_neuron_navigator.neuron_table_ops import GRAY_RGBA
+    from napari_neuron_navigator.startup_settings import StartupSettings
+    from napari_neuron_navigator.widgets.startup_settings import StartupSettingsDialog
+
+    start(owner, tmp_path)
+    panel, flow, table = owner._query_panel, owner._workflow, owner._neuron_table
+
+    def run(name):
+        panel.name_edit.setText(name)
+        panel.run_button.click()
+        wait_query(qt_app, panel)
+        return flow.active_set()
+
+    first = run("Color by default")
+    # All four subjects have the same display neuron ID.
+    colors = dict(zip(first.members, neuron_palette(4), strict=True))
+    assert table.get_full_color_map() == colors
+    table.select_file_ids(first.members)
+    owner._render_selected_soma_only()
+    somas = owner.viewer.layers["Soma Labels"]
+    np.testing.assert_allclose(
+        somas.face_color, [colors[fid] for fid in somas.metadata["file_ids"]]
+    )
+
+    def choose_gray(dialog):
+        assert dialog.query_result_colors.currentText() == "Color"
+        dialog.query_result_colors.setCurrentText("Gray")
+        dialog._save()
+        return dialog.result()
+
+    monkeypatch.setattr(StartupSettingsDialog, "exec", choose_gray)
+    owner._settings_btn.click()
+    assert StartupSettings.load().color_query_results is False
+    assert table.get_full_color_map() == colors
+
+    def cancel_edit(dialog):
+        assert dialog.query_result_colors.currentText() == "Gray"
+        dialog.query_result_colors.setCurrentText("Color")
+        dialog.reject()
+        return dialog.result()
+
+    monkeypatch.setattr(StartupSettingsDialog, "exec", cancel_edit)
+    owner._settings_btn.click()
+    second = run("Same neurons in gray")
+    assert first.members == second.members
+    gray = dict.fromkeys(second.members, GRAY_RGBA)
+    assert table.get_full_color_map() == gray
+    np.testing.assert_allclose(somas.face_color, [GRAY_RGBA] * 4)
+    flow.select_saved_set(first)
+    assert table.get_full_color_map() == colors
+    flow.select_saved_set(second)
+    assert table.get_full_color_map() == gray
+
+
 @pytest.mark.parametrize("kind", ["metadata", "atlas", "custom", "mask"])
 def test_query_requires_name_before_starting_work(owner, tmp_path, monkeypatch, kind):
     from napari_neuron_navigator.neuron_query import MaskMembershipCondition

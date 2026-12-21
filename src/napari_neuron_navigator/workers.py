@@ -458,10 +458,11 @@ class RegionalClusteringWorker(QObject):
     error = Signal(int, str)
     done = Signal()
 
-    def __init__(self, generation, source_path, atlas, settings):
+    def __init__(self, generation, source_path, atlas, settings, *, sidecar_path=None):
         super().__init__()
         self.generation = generation
         self.source_path = Path(source_path)
+        self.sidecar_path = Path(sidecar_path) if sidecar_path is not None else None
         self.atlas = atlas
         self.settings = settings
         self._cancel_event = Event()
@@ -505,7 +506,7 @@ class RegionalClusteringWorker(QObject):
                 if isinstance(self.atlas, RegionalProfileAtlas)
                 else RegionalProfileAtlas.from_atlas(self.atlas)
             )
-            sidecar = default_region_profile_path(self.source_path)
+            sidecar = self.sidecar_path or default_region_profile_path(self.source_path)
             inspection = register_region_profile(
                 self._connection, sidecar, source_path=self.source_path, atlas=atlas
             )

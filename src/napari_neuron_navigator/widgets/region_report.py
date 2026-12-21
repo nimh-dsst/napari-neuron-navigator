@@ -54,10 +54,21 @@ class RegionalReportWorker(QObject):
     error = Signal(int, str)
     done = Signal()
 
-    def __init__(self, generation, source_path, atlas, file_ids, split, exclusions):
+    def __init__(
+        self,
+        generation,
+        source_path,
+        atlas,
+        file_ids,
+        split,
+        exclusions,
+        *,
+        sidecar_path=None,
+    ):
         super().__init__()
         self.generation = generation
         self.source_path = source_path
+        self.sidecar_path = sidecar_path or default_region_profile_path(source_path)
         self.atlas = atlas
         self.file_ids = file_ids
         self.split = split
@@ -86,7 +97,7 @@ class RegionalReportWorker(QObject):
             )
             register_region_profile(
                 connection,
-                default_region_profile_path(self.source_path),
+                self.sidecar_path,
                 source_path=self.source_path,
                 atlas=atlas,
             )
@@ -143,6 +154,7 @@ class RegionReportWidget(QWidget):
         super().__init__(parent)
         self._cohort_provider = cohort_provider
         self._source_path = None
+        self._sidecar_path = None
         self._atlas = None
         self._worker = None
         self._thread = None
@@ -256,12 +268,23 @@ class RegionReportWidget(QWidget):
             "Atlas region name and acronym. Sorting applies within anatomical siblings.",
         )
 
-    def set_context(self, source_path: str | Path | None, atlas: object | None) -> None:
+    def set_context(
+        self,
+        source_path: str | Path | None,
+        atlas: object | None,
+        *,
+        sidecar_path: Path | None = None,
+    ) -> None:
         """Invalidate snapshots when the source or loaded atlas changes."""
         path = None if source_path is None else str(source_path)
-        if path == self._source_path and atlas is self._atlas:
+        if (
+            path == self._source_path
+            and atlas is self._atlas
+            and sidecar_path == self._sidecar_path
+        ):
             return
         self._source_path = path
+        self._sidecar_path = sidecar_path
         self._atlas = atlas
         self._collapsed_groups.clear()
         self.exclusion_editor.clear()
@@ -323,7 +346,8 @@ class RegionReportWidget(QWidget):
         source, _atlas_id, ids, split, exclusions = self._request_key
         if source is None or self._atlas is None or not ids:
             return
-        if not default_region_profile_path(source).is_file():
+        sidecar = self._sidecar_path or default_region_profile_path(source)
+        if not sidecar.is_file():
             self._report_error(
                 self._generation,
                 "No regional profile is available. Click Build Regional Profile first.",
@@ -331,7 +355,13 @@ class RegionReportWidget(QWidget):
             return
         thread = QThread()
         worker = RegionalReportWorker(
-            self._generation, source, self._atlas, ids, split, exclusions
+            self._generation,
+            source,
+            self._atlas,
+            ids,
+            split,
+            exclusions,
+            sidecar_path=sidecar,
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)

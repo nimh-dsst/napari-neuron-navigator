@@ -19,8 +19,6 @@ from napari_neuron_navigator.project_io import (
     LEGACY_PROJECT_BUNDLE_FORMAT,
     LEGACY_PROJECT_METADATA_PREFIX,
     PROJECT_BUNDLE_FORMAT,
-    export_enhanced_neuron_parquet,
-    export_filtered_project_neuron_parquet,
     is_recognized_project_bundle,
     load_project_bundle,
     read_enhanced_parquet_metadata,
@@ -125,14 +123,20 @@ def _subset_table_state() -> dict[str, object]:
     }
 
 
-def test_legacy_group_is_exported_as_a_tag_without_a_group_annotation_column(tmp_path):
+def _bundled_neurons(tmp_path, source, state):
+    bundle = save_project_bundle(
+        tmp_path / "subset.nnproj", source_parquet_path=source, table_state=state
+    )
+    return load_project_bundle(bundle).source_parquet_path
+
+
+def test_project_subset_stores_legacy_group_as_tag_without_a_group_column(tmp_path):
     source = tmp_path / "source.parquet"
-    output = tmp_path / "tagged.parquet"
     _write_source_parquet(source)
     state = _table_state()
     state["entries"][0]["group"] = "Reference"
     before = source.read_bytes()
-    export_enhanced_neuron_parquet(source, output, table_state=state)
+    output = _bundled_neurons(tmp_path, source, state)
     exported = pd.read_parquet(output)
     assert "neuron_group" not in exported.columns
     assert json.loads(
@@ -213,48 +217,23 @@ class _DummyColormap:
         self.nan_color = [0.0, 0.0, 0.0, 0.0]
 
 
-def test_export_enhanced_neuron_parquet_round_trips_tags_and_metadata(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "source.parquet"
-    output = tmp_path / "enhanced.parquet"
+def test_import_legacy_parquet_annotations_and_metadata(tmp_path):
+    source = tmp_path / "legacy.parquet"
     _write_source_parquet(source)
+    table = pq.read_table(source)
+    metadata = dict(table.schema.metadata or {})
+    key = f"{project_io_module.PROJECT_METADATA_PREFIX}metadata_json".encode()
+    metadata[key] = json.dumps(
+        {"table_state": _table_state(), "metadata": {"atlas_name": "fake_atlas"}}
+    ).encode()
+    pq.write_table(table.replace_schema_metadata(metadata), source)
 
-    export_enhanced_neuron_parquet(
-        source,
-        output,
-        table_state=_table_state(),
-        metadata={"atlas_name": "fake_atlas"},
-    )
-
-    loaded = (
-        pd.read_parquet(output)
-        .sort_values(["file_id", "node_id"])
-        .reset_index(drop=True)
-    )
-    assert len(loaded) == 3
-    assert all(column in loaded.columns for column in ENHANCED_NEURON_COLUMNS)
-    assert "neuron_label" not in loaded.columns
-    assert "neuron_group" not in loaded.columns
-    cluster_values = (
-        loaded.loc[loaded["file_id"] == "n1", "cluster_assignment"]
-        .dropna()
-        .unique()
-        .tolist()
-    )
-    assert cluster_values == [3]
-    assert loaded.loc[loaded["file_id"] == "n2", "cluster_assignment"].isna().all()
-
-    payload = read_enhanced_parquet_metadata(output)
+    payload = read_enhanced_parquet_metadata(source)
     assert payload["metadata"]["atlas_name"] == "fake_atlas"
     assert payload["table_state"]["entries"][0]["tags"] == ["axon", "reviewed"]
-    assert payload["enhanced_columns"] == [
-        *ENHANCED_NEURON_COLUMNS,
-        "cluster_imported_cluster_assignment",
-    ]
 
 
-def test_project_and_enhanced_parquet_preserve_live_sets_and_mask_snapshot(tmp_path):
+def test_project_preserves_live_sets_and_mask_snapshot(tmp_path):
     from napari_neuron_navigator.neuron_sets import AnnotationRule, NeuronSetStore
 
     source = tmp_path / "source.parquet"
@@ -263,12 +242,6 @@ def test_project_and_enhanced_parquet_preserve_live_sets_and_mask_snapshot(tmp_p
     store = NeuronSetStore()
     item = store.save("Reviewed", AnnotationRule(tag_filter=("reviewed",)))
     state["neuron_sets"] = store.to_state()
-    output = tmp_path / "enhanced.parquet"
-    export_enhanced_neuron_parquet(source, output, table_state=state)
-    assert (
-        read_enhanced_parquet_metadata(output)["table_state"]["neuron_sets"]
-        == store.to_state()
-    )
     snapshot = {**item.to_state(), "file_ids": ["n1"]}
     layer = _DummyLayer(
         "Region",
@@ -315,18 +288,13 @@ def test_project_and_enhanced_parquet_preserve_live_sets_and_mask_snapshot(tmp_p
     assert bundle.layers[1].metadata["metadata"] == intersection.metadata
 
 
-def test_enhanced_parquet_writes_all_named_assignment_columns_and_active_mirror(
+def test_project_subset_writes_all_named_assignment_columns_and_active_mirror(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.parquet"
-    output = tmp_path / "enhanced.parquet"
     _write_three_neuron_source_parquet(source)
 
-    export_enhanced_neuron_parquet(
-        source,
-        output,
-        table_state=_multi_assignment_table_state(),
-    )
+    output = _bundled_neurons(tmp_path, source, _multi_assignment_table_state())
 
     loaded = pd.read_parquet(output)
     assert set(loaded.loc[loaded["file_id"] == "n1", "cluster_soma_location_1"]) == {1}
@@ -351,21 +319,16 @@ def test_enhanced_parquet_writes_all_named_assignment_columns_and_active_mirror(
     ]
 
 
-def test_enhanced_parquet_uses_collision_safe_assignment_column(
+def test_project_subset_uses_collision_safe_assignment_column(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.parquet"
-    output = tmp_path / "enhanced.parquet"
     _write_three_neuron_source_parquet(source)
     source_df = pd.read_parquet(source)
     source_df["cluster_soma_location_1"] = 99
     source_df.to_parquet(source, index=False)
 
-    export_enhanced_neuron_parquet(
-        source,
-        output,
-        table_state=_multi_assignment_table_state(),
-    )
+    output = _bundled_neurons(tmp_path, source, _multi_assignment_table_state())
 
     loaded = pd.read_parquet(output)
     assert set(loaded["cluster_soma_location_1"]) == {99}
@@ -377,11 +340,10 @@ def test_enhanced_parquet_uses_collision_safe_assignment_column(
     )
 
 
-def test_enhanced_parquet_assignment_column_cannot_replace_active_mirror(
+def test_project_subset_assignment_column_cannot_replace_active_mirror(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.parquet"
-    output = tmp_path / "enhanced.parquet"
     _write_source_parquet(source)
     store = ClusterAssignmentStore()
     store.add(
@@ -395,7 +357,7 @@ def test_enhanced_parquet_assignment_column_cannot_replace_active_mirror(
         "cluster_assignments": store.to_state(),
     }
 
-    export_enhanced_neuron_parquet(source, output, table_state=state)
+    output = _bundled_neurons(tmp_path, source, state)
 
     loaded = pd.read_parquet(output)
     assert "cluster_assignment" in loaded.columns
@@ -403,32 +365,18 @@ def test_enhanced_parquet_assignment_column_cannot_replace_active_mirror(
     assert set(loaded.loc[loaded["file_id"] == "n1", "cluster_assignment"]) == {7}
 
 
-def test_enhanced_and_filtered_exports_preserve_flatmap_v3_schema_metadata(
+def test_project_subset_preserves_flatmap_v3_schema_metadata(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.parquet"
-    enhanced = tmp_path / "enhanced.parquet"
-    filtered = tmp_path / "filtered.parquet"
     _write_three_neuron_source_parquet(source)
     original_metadata = _add_flatmap_v3_schema_metadata(source)
 
-    export_enhanced_neuron_parquet(
-        source,
-        enhanced,
-        table_state=_subset_table_state(),
-    )
-    export_filtered_project_neuron_parquet(
-        source,
-        filtered,
-        table_state=_subset_table_state(),
-    )
+    filtered = _bundled_neurons(tmp_path, source, _subset_table_state())
 
-    enhanced_schema = pq.read_schema(enhanced)
     filtered_schema = pq.read_schema(filtered)
     for key, value in original_metadata.items():
-        assert enhanced_schema.metadata[key] == value
         assert filtered_schema.metadata[key] == value
-    assert enhanced_schema.field("x").metadata == {b"units": b"micrometer"}
     assert filtered_schema.field("x").metadata == {b"units": b"micrometer"}
     assert pd.read_parquet(filtered)["file_id"].tolist() == ["n3", "n3", "n1", "n1"]
 
@@ -676,7 +624,7 @@ def test_project_overwrite_staging_failure_keeps_original(
 
     monkeypatch.setattr(
         project_io_module,
-        "export_filtered_project_neuron_parquet",
+        "_write_bundled_neurons",
         fail_export,
     )
     with pytest.raises(RuntimeError, match="injected staging failure"):
@@ -889,7 +837,6 @@ def test_project_bundle_keeps_collision_resolved_assignment_column_stable(
 ) -> None:
     source = tmp_path / "source.parquet"
     bundle_path = tmp_path / "saved.nnproj"
-    reexported = tmp_path / "reexported.parquet"
     _write_three_neuron_source_parquet(source)
     frame = pd.read_parquet(source)
     frame["cluster_soma_location_1"] = 99
@@ -906,12 +853,8 @@ def test_project_bundle_keeps_collision_resolved_assignment_column_stable(
     first_set = bundle.table_state["cluster_assignments"]["sets"][0]
     assert first_set["column_name"] == "cluster_soma_location_1_2"
 
-    export_enhanced_neuron_parquet(
-        bundle.source_parquet_path,
-        reexported,
-        table_state=bundle.table_state,
-    )
-    loaded = pd.read_parquet(reexported)
+    copied = _bundled_neurons(tmp_path, bundle.source_parquet_path, bundle.table_state)
+    loaded = pd.read_parquet(copied)
     assert set(loaded["cluster_soma_location_1"]) == {99}
     assert "cluster_soma_location_1_2" in loaded.columns
     assert "cluster_soma_location_1_2_2" not in loaded.columns

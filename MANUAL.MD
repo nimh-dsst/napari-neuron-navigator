@@ -384,9 +384,8 @@ version-3 augmentation in one cancellable, atomic background operation.
 - Missing, corrupt, or incompatible profiles show the exact mismatch and never
   trigger conversion. Choose **Recompute from NRRDs** explicitly for the legacy
   runtime path.
-- Project bundles store the external cache path and profile ID but do not copy
-  cache arrays. Enhanced and project-filtered Parquets retain version-3 schema
-  metadata.
+- Projects store the external cache path and profile ID. Cache arrays and
+  version-3 Parquet metadata stay with the original data.
 
 ### Standard point Parquet files
 
@@ -416,11 +415,21 @@ Tabs:
 
 ### 2. Load data (Data tab)
 
-In **Parquet Data**:
+In **Project**
 
-1. Click `Load...`
-2. Choose a `.parquet` file
-3. Confirm stats appear (nodes/files/subjects/regions)
+1. Choose **New Project...** and an empty folder, or set a **Temporary
+   project root** in **Settings...** to create projects automatically.
+2. Click **Load Parquet** and choose a neuron database.
+3. Check the filename and node, file, subject and region counts in **Project**.
+
+Use **Open Project...** to resume saved work. Annotations, assignments and
+provenance save in the project folder. **Save Project As...** lets you keep
+a temporary project in a permanent folder. The source Parquet stays external.
+
+In **Settings... → Display → Query result colors**, choose **Color** (the
+default) to give each neuron a color from the shared palette, or **Gray** for
+a uniform result. Click **Save**. The choice applies to new query results
+without changing the current table. The palette repeats after 256 neurons.
 
 In **Atlas**:
 
@@ -527,13 +536,11 @@ Cluster assignment controls:
 
 - `Cluster assignment` chooses the active saved run used by the cluster filter,
   summary, rendered-neuron colors, flatmap grouping, and Analysis heatmaps
-- `Rename...` changes the display name without changing its portable Parquet
-  column name
+- `Rename...` changes the display name and preserves the assignment identity
 - `Delete` removes only the saved assignment after confirmation; it never
   removes neuron rows, and the newest remaining assignment becomes active
-- `Export Enhanced Parquet...` writes every assignment as a nullable integer
-  column and keeps the active assignment in `cluster_assignment` for older
-  readers
+- **Save Project** checkpoints the current assignments and active selection
+  in the project folder
 
 Buttons:
 
@@ -641,7 +648,7 @@ Run:
 2. Optional: expand `Clustermap` and click `Build Dendrogram` to render the dendrogram and cluster map
 3. Click `Color Neurons by Cluster` to recolor rendered neuron layers
 
-Projects and Enhanced Parquet preserve assignment labels, palettes, cohorts,
+Projects preserve assignment labels, palettes, cohorts,
 lineage, and run provenance. Projects do not store large clustering matrices,
 so dendrogram and distance exports show `Rerun required` after reload; filters,
 colors, grouping, and cluster heatmaps remain available.
@@ -726,7 +733,6 @@ the overlap matrix, coverage counts, Jaccard matches, and contributing cell
 IDs. Missing stable assignment IDs are recorded as unavailable rather than
 replaced by a same-named assignment. Project bundles save the board recipe and
 referenced Analysis heatmap layers. Older projects load with an empty board.
-Enhanced Parquet does not store comparison-board state.
 
 ### Node Count Heatmap
 

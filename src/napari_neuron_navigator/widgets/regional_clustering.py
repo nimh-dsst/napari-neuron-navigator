@@ -60,6 +60,7 @@ class RegionalClusteringWidget(QWidget):
         self._grouping_provider = grouping_provider
         self._annotation_provider = annotation_provider
         self._source_path = None
+        self._sidecar_path = None
         self._atlas = None
         self._generation = 0
         self._thread = self._worker = None
@@ -225,14 +226,19 @@ class RegionalClusteringWidget(QWidget):
             self._assignment_store.release_run_name(self._name_reservation)
         self._name_reservation = None
 
-    def set_context(self, source_path, atlas):
+    def set_context(self, source_path, atlas, *, sidecar_path=None):
         source = None if source_path is None else str(source_path)
-        if source == self._source_path and atlas is self._atlas:
+        if (
+            source == self._source_path
+            and atlas is self._atlas
+            and sidecar_path == self._sidecar_path
+        ):
             return
         self.cancel()
         self._running = False
         self._generation += 1
         self._source_path, self._atlas = source, atlas
+        self._sidecar_path = sidecar_path
         self.result = self.assignment_id = None
         self.cluster_combo.clear()
         self.group_name.clear()
@@ -303,7 +309,9 @@ class RegionalClusteringWidget(QWidget):
     def _set_busy(self, busy):
         self.controls.setEnabled(not busy)
         self.run_button.setEnabled(
-            not busy and self._source_path is not None and self._atlas is not None
+            not busy
+            and self._source_path is not None
+            and self._atlas is not None
             and bool(self.clustering_name.text().strip())
         )
         self.cancel_button.setEnabled(busy)
@@ -333,6 +341,10 @@ class RegionalClusteringWidget(QWidget):
 
         try:
             settings = self._settings()
+            if self._sidecar_path is not None and not self._sidecar_path.is_file():
+                raise ValueError(
+                    "Regional profile missing. Update its path in Project → Settings..."
+                )
             if not settings.file_ids:
                 raise ValueError(
                     "Choose a nonempty current-table or selected-row cohort."
@@ -341,7 +353,11 @@ class RegionalClusteringWidget(QWidget):
             self.status.setText(str(exc))
             return
         self._running_name = run_name
-        self._name_reservation = self._assignment_store.reserve_run_name(run_name) if self._assignment_store is not None else None
+        self._name_reservation = (
+            self._assignment_store.reserve_run_name(run_name)
+            if self._assignment_store is not None
+            else None
+        )
         self._generation += 1
         self.result = self.assignment_id = None
         self.cluster_combo.clear()
@@ -350,11 +366,15 @@ class RegionalClusteringWidget(QWidget):
         self.overlay_counts.setVisible(False)
         self.canvas.draw_idle()
         worker = RegionalClusteringWorker(
-            self._generation, self._source_path, self._atlas, settings
+            self._generation,
+            self._source_path,
+            self._atlas,
+            settings,
+            sidecar_path=self._sidecar_path,
         )
         try:
             capture_project_worker(self, worker, name=run_name)
-        except ProvenanceError as exc:
+        except (OSError, ProvenanceError) as exc:
             self._release_run_name()
             self.status.setText(str(exc))
             return

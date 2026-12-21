@@ -3,6 +3,21 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def isolated_startup_settings(monkeypatch, request):
+    """Never open a developer's default data or offer to clean up their projects."""
+
+    def preferences():
+        from qtpy.QtCore import QSettings
+
+        path = request.getfixturevalue("tmp_path") / "startup.ini"
+        return QSettings(str(path), QSettings.IniFormat)
+
+    monkeypatch.setattr(
+        "napari_neuron_navigator.startup_settings._preferences", preferences
+    )
+
+
 @pytest.fixture(scope="module")
 def qt_app():
     from qtpy.QtWidgets import QApplication

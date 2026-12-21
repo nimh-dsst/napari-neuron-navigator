@@ -212,6 +212,25 @@ def test_atomic_publication_idempotency_and_repeated_runs(population_workflow, s
     assert {r["file_id"] for r in state["entries"]} == set(item.members)
 
 
+@pytest.mark.parametrize("use_color", [True, False])
+def test_query_colors_match_publication_selection_and_replay(
+    population_workflow, source, use_color
+):
+    from napari_neuron_navigator.neuron_palette import neuron_palette
+    from napari_neuron_navigator.neuron_table_ops import GRAY_RGBA
+    from napari_neuron_navigator.provenance_replay import RecipeReplay
+
+    workflow, state = population_workflow
+    workflow.query_color_preference = lambda: use_color
+    result, _, _ = publish(workflow, source)
+    expected = neuron_palette(3) if use_color else [GRAY_RGBA] * 3
+    workflow.query_color_preference = lambda: not use_color
+    workflow.select_saved_set(result)
+    assert [row["color"] for row in state["entries"]] == expected
+    rebuilt = RecipeReplay(workflow.store).recall(result.recipe, rebuild=True)
+    assert [row["color"] for row in rebuilt["entries"]] == expected
+
+
 @pytest.mark.parametrize("name", ["", "   ", "\t\n", None])
 def test_all_population_entry_points_require_names_before_work(
     population_workflow, source, name

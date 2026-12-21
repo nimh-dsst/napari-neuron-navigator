@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import inspect
+from collections.abc import Callable
 from contextlib import contextmanager
 from functools import wraps
 
@@ -226,6 +227,7 @@ class ProjectWorkflow(SavedPopulationWorkflow):
         notify=None,
         flush_inputs=None,
         active_set_reference=None,
+        query_color_preference: Callable[[], bool] = lambda: True,
     ):
         self.snapshot = snapshot
         self.restore = restore
@@ -239,6 +241,7 @@ class ProjectWorkflow(SavedPopulationWorkflow):
         self._pending = {}
         self._recoverable = {}
         self._active_set_reference_provider = active_set_reference
+        self.query_color_preference = query_color_preference
 
     def report_error(self, message):
         self.notify(message)

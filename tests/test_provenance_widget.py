@@ -112,6 +112,84 @@ def test_startup_cancellation_and_programmatic_gate(owner, tmp_path, monkeypatch
     assert "project folder" in owner._recipe_status.text()
 
 
+def test_project_controls_and_load_parquet_keep_records_in_project(
+    owner, tmp_path, monkeypatch, qt_app
+):
+    from qtpy.QtWidgets import QFileDialog, QGroupBox, QPushButton
+
+    from napari_neuron_navigator.widgets.collapsible_section import CollapsibleSection
+
+    project = next(g for g in owner.findChildren(QGroupBox) if g.title() == "Project")
+    buttons = {b.text() for b in project.findChildren(QPushButton)}
+    assert {
+        "Load Parquet",
+        "Save Project",
+        "Save Project As...",
+        "Open Project...",
+    } <= buttons
+    assert not {"Load Project...", "Locate Source...", "Export Enhanced Parquet..."} & {
+        b.text() for b in owner.findChildren(QPushButton)
+    }
+    assert all(
+        section._title != "SWC Parquet Data"
+        for section in owner.findChildren(CollapsibleSection)
+    )
+    assert project.isAncestorOf(owner._file_label)
+    assert project.isAncestorOf(owner._stats_label)
+    source = tmp_path / "source.parquet"
+    write_source(source)
+    original = source.read_bytes()
+    store = owner._create_recipe_project(tmp_path / "project")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
+    owner._source_load_btn.click()
+    wait_task(qt_app, owner)
+    assert owner._file_label.text() == source.name
+    assert "Files: 4" in owner._stats_label.text()
+    create_population(owner)
+    owner._save_project_btn.click()
+    assert store.manifest_path.is_file()
+    assert store.history()[0]["kind"] == "source.open"
+    assert source.read_bytes() == original
+    assert list(tmp_path.rglob("*.parquet")) == [source]
+    owner._create_recipe_project(tmp_path / "empty")
+    assert owner._file_label.text() == "No file loaded"
+    assert not owner._stats_label.text()
+
+
+def test_load_parquet_relinks_moved_source_but_records_new_database(
+    owner, tmp_path, monkeypatch, qt_app
+):
+    from qtpy.QtWidgets import QFileDialog
+
+    source = tmp_path / "source.parquet"
+    write_source(source)
+    store = owner._create_recipe_project(tmp_path / "project")
+    owner._load_parquet_path(source)
+    item = create_population(owner)
+    owner._save_project_btn.click()
+    original_id, head = store.data["active_source"], store.head
+    moved = source.rename(tmp_path / "moved.parquet")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(moved), ""))
+    owner._source_load_btn.click()
+    wait_task(qt_app, owner)
+    assert store.data["sources"][original_id]["path"] == str(moved)
+    assert owner._db.parquet_path == moved
+    assert store.head == head
+    assert owner._workflow.active_set().set_id == item.set_id
+    assert len(owner._neuron_table.file_ids()) == 4
+
+    other = tmp_path / "other.parquet"
+    pd.read_parquet(moved).iloc[:2].to_parquet(other, index=False)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(other), ""))
+    owner._source_load_btn.click()
+    wait_task(qt_app, owner)
+    assert owner._db.parquet_path == other
+    assert store.data["active_source"] != original_id
+    assert store.data["sources"][original_id]["path"] == str(moved)
+    assert head in store.data["operations"]
+    assert "Files: 2" in owner._stats_label.text()
+
+
 def test_set_recipe_rebuild_restore_and_reopen(
     owner, qt_app, profile_atlas, tmp_path, monkeypatch
 ):
@@ -171,6 +249,10 @@ def test_set_recipe_rebuild_restore_and_reopen(
     panel.create_set()
     item = flow.active_set()
     assert item.members == expected
+    # A query on one cluster still gets per-file colors and keeps its labels.
+    query_colors = table.get_full_color_map()
+    assert len({tuple(c) for c in query_colors.values()}) == 2
+    assert set(table.get_cluster_map().values()) == {int(first_label)}
     original_recipe = item.recipe.copy()
     table.clear_query()
     flow.select_saved_set(parent)
@@ -181,6 +263,7 @@ def test_set_recipe_rebuild_restore_and_reopen(
         owner._recipe_status.text()
     )
     assert len(table.file_ids()) == len(expected)
+    assert table.get_full_color_map() == query_colors
     assert table.neuron_sets.get(item.set_id).recipe == original_recipe
     owner._checkpoint_recipe_project()
     assert not list(folder.rglob("*.parquet"))
@@ -194,6 +277,7 @@ def test_set_recipe_rebuild_restore_and_reopen(
         owner._recipe_status.text()
     )
     assert owner._workflow.store.data["active_source"] == original_recipe["source_id"]
+    assert table.get_full_color_map() == query_colors
     assert (
         RecipeReplay(owner._workflow.store, atlas=profile_atlas).recall(
             {**original_recipe, "members": list(expected)}

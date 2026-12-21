@@ -15,6 +15,7 @@ from qtpy.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
 )
@@ -23,6 +24,14 @@ from ..neuron_provenance import ProvenanceError, file_identity
 from ..provenance_replay import RecipeReplay
 from ..provenance_store import ProvenanceStore
 from ..provenance_workflow import ProjectWorkflow
+from ..startup_settings import StartupSettings, validate_neuron_parquet
+from ..temporary_projects import (
+    TEMPORARY_MARKER,
+    cleanup_candidates,
+    create_temporary_project,
+    is_temporary,
+    remove_temporary_project,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,54 +61,92 @@ class ProjectWidgetMixin:
     def _setup_recipe_controls(self, layout):
         group = QGroupBox("Project")
         box = QVBoxLayout(group)
-        row = QHBoxLayout()
-        self._new_recipe_project_btn = QPushButton("New Project...")
-        self._new_recipe_project_btn.clicked.connect(self._new_recipe_project_dialog)
-        row.addWidget(self._new_recipe_project_btn)
-        self._open_recipe_project_btn = QPushButton("Open Project...")
-        self._open_recipe_project_btn.clicked.connect(self._open_recipe_project_dialog)
-        row.addWidget(self._open_recipe_project_btn)
-        self._provenance_btn = QPushButton("View Provenance")
-        self._provenance_btn.clicked.connect(lambda: self._show_provenance())
-        row.addWidget(self._provenance_btn)
-        self._locate_recipe_source_btn = QPushButton("Locate Source...")
-        self._locate_recipe_source_btn.clicked.connect(
-            lambda: self._locate_recipe_source()
+        box.setSpacing(4)
+
+        def button(title, callback):
+            control = QPushButton(title)
+            control.clicked.connect(callback)
+            return control
+
+        def row(*controls):
+            buttons = QHBoxLayout()
+            for control in controls:
+                buttons.addWidget(control)
+            box.addLayout(buttons)
+
+        self._new_recipe_project_btn = button(
+            "New Project...", self._new_recipe_project_dialog
         )
-        row.addWidget(self._locate_recipe_source_btn)
-        box.addLayout(row)
-        row = QHBoxLayout()
-        self._recipe_history_btn = QPushButton("Project History")
-        self._recipe_history_btn.clicked.connect(
-            lambda: self._show_provenance(history=True)
+        self._open_recipe_project_btn = button(
+            "Open Project...", self._load_project_bundle_dialog
         )
-        row.addWidget(self._recipe_history_btn)
-        self._rebuild_project_layers_btn = QPushButton("Rebuild Layers")
-        self._rebuild_project_layers_btn.clicked.connect(self._rebuild_project_layers)
-        row.addWidget(self._rebuild_project_layers_btn)
-        box.addLayout(row)
-        self._recipe_folder_label = QLabel(
+        self._source_load_btn = button("Load Parquet", self._load_parquet)
+        self._source_load_btn.setToolTip(
+            "Load a neuron database. The project folder keeps annotations and "
+            "provenance. The original Parquet stays external."
+        )
+        self._quick_start_btn = button("Quick Start", self._quick_start)
+        row(
+            self._new_recipe_project_btn,
+            self._open_recipe_project_btn,
+            self._source_load_btn,
+            self._quick_start_btn,
+        )
+
+        self._save_project_btn = button("Save Project", self._save_current_project)
+        self._save_project_as_btn = button(
+            "Save Project As...", self._save_project_as_dialog
+        )
+        self._settings_btn = button("Settings...", self._edit_startup_settings)
+        row(self._save_project_btn, self._save_project_as_btn, self._settings_btn)
+
+        self._provenance_btn = button(
+            "View Provenance", lambda: self._show_provenance()
+        )
+        self._recipe_history_btn = button(
+            "Project History", lambda: self._show_provenance(history=True)
+        )
+        self._rebuild_project_layers_btn = button(
+            "Rebuild Layers", self._rebuild_project_layers
+        )
+        row(
+            self._provenance_btn,
+            self._recipe_history_btn,
+            self._rebuild_project_layers_btn,
+        )
+
+        def label(text=""):
+            control = QLabel(text)
+            control.setWordWrap(True)
+            box.addWidget(control)
+            return control
+
+        self._recipe_folder_label = label(
             "Choose a project folder before loading data."
         )
-        self._recipe_folder_label.setWordWrap(True)
-        box.addWidget(self._recipe_folder_label)
-        self._recipe_status = QLabel("Project setup required")
-        self._recipe_status.setWordWrap(True)
-        box.addWidget(self._recipe_status)
-        self._recipe_derivation = QLabel("")
-        self._recipe_derivation.setWordWrap(True)
-        box.addWidget(self._recipe_derivation)
-        self._recipe_layers_status = QLabel("")
-        self._recipe_layers_status.setWordWrap(True)
-        box.addWidget(self._recipe_layers_status)
-        self._recipe_retry = QPushButton("Retry Saving")
-        self._recipe_retry.clicked.connect(self._checkpoint_recipe_project)
+        self._file_label = label("No file loaded")
+        self._stats_label = label()
+        self._flatmap_transform_status_label = label()
+        self._project_progress = QProgressBar()
+        self._project_progress.hide()
+        box.addWidget(self._project_progress)
+        self._recipe_status = label("Project setup required")
+        self._project_status_label = self._recipe_status
+        self._recipe_derivation = label()
+        self._recipe_layers_status = label()
+        self._recipe_retry = button("Retry Saving", self._checkpoint_recipe_project)
         self._recipe_retry.setVisible(False)
         box.addWidget(self._recipe_retry)
         layout.addWidget(group)
 
     def _initialize_recipe_project(self):
         self._project_task = None
+        try:
+            self._startup_settings = StartupSettings.load()
+        except ValueError as exc:
+            self._startup_settings = StartupSettings()
+            self._recipe_status.setText(str(exc))
+        self._atlas_combo.setCurrentText(self._startup_settings.atlas)
         self._recipe_pending_layers = []
         self._recipe_layer_array_cache = {}
         self._recipe_layer_connections = {}
@@ -112,6 +159,7 @@ class ProjectWidgetMixin:
             notify=self._recipe_notification,
             flush_inputs=self._neuron_table.flush_query_edits,
             active_set_reference=lambda: self._neuron_table.active_set_reference,
+            query_color_preference=lambda: self._startup_settings.color_query_results,
         )
         self._neuron_table._workflow = self._workflow
         self._neuron_table._recipe_owner = self
@@ -127,6 +175,104 @@ class ProjectWidgetMixin:
         self._search_tab._workflow = self._workflow
         self._search_tab._recipe_owner = self
         self._update_recipe_gates()
+        if self._startup_settings.project_root or self._startup_settings.flatmap_cache:
+            QTimer.singleShot(0, self._apply_startup_settings)
+
+    def _edit_startup_settings(self):
+        from .startup_settings import StartupSettingsDialog
+
+        dialog = StartupSettingsDialog(self._startup_settings, self)
+        if dialog.exec():
+            previous = self._startup_settings
+            self._startup_settings = dialog.settings
+            if self._atlas is None and not (
+                self._cached_atlas_autoload_running() or self._atlas_load_running()
+            ):
+                self._atlas_combo.setCurrentText(dialog.settings.atlas)
+                self._start_cached_template_autoload()
+            self._refresh_regional_profile_status()
+            self._update_recipe_gates()
+            if self._workflow.store is None:
+                self._apply_startup_settings()
+            elif (
+                previous.flatmap_cache != dialog.settings.flatmap_cache
+                and dialog.settings.flatmap_cache
+            ):
+                self._flatmap_tab.restore_cache_reference(
+                    {"path": dialog.settings.flatmap_cache}
+                )
+        dialog.deleteLater()
+
+    def _apply_startup_settings(self):
+        if self._workflow.store is not None or self._project_task is not None:
+            return
+        settings = self._startup_settings
+        if settings.flatmap_cache:
+            self._flatmap_tab.restore_cache_reference({"path": settings.flatmap_cache})
+        if settings.auto_start_enabled:
+            self._quick_start()
+        elif settings.project_root:
+            self._recipe_status.setText("Quick Start creates a temporary project.")
+        else:
+            self._recipe_status.setText("Project setup required")
+
+    def _quick_start(self):
+        settings = self._startup_settings
+        path = settings.parquet
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Open Parquet File", "", "Parquet Files (*.parquet)"
+            )
+        if not path:
+            return
+        try:
+            self._load_recipe_source(
+                path, temporary=self._quick_start_creates_project()
+            )
+        except (OSError, ValueError) as exc:
+            self._recipe_notification(str(exc))
+
+    def _quick_start_creates_project(self):
+        store = self._workflow.store
+        return bool(
+            self._startup_settings.project_root
+            and (not store or store.data["active_source"])
+        )
+
+    def _review_temporary_projects(self):
+        from qtpy.QtWidgets import QMessageBox
+
+        candidates = cleanup_candidates(self._startup_settings)
+        if not candidates:
+            return
+        names = "\n".join(
+            f"{project.folder} ({project.size / 2**20:.2f} MiB)"
+            for project in candidates
+        )
+        answer = QMessageBox.warning(
+            self,
+            "Temporary project limits exceeded",
+            "Permanently delete these older temporary projects, including their "
+            "saved work? Cancel keeps all projects.\n\n" + names,
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if answer == QMessageBox.Yes:
+            for project in candidates:
+                remove_temporary_project(project)
+        else:
+            self._recipe_notification(
+                "Saved · Temporary project limits exceeded. All projects kept."
+            )
+
+    def _show_recipe_folder(self, store):
+        prefix = (
+            "Temporary project · Use Save Project As... to keep this work.\n"
+            if is_temporary(store)
+            else ""
+        )
+        self._recipe_folder_label.setText(f"{prefix}{store.folder}")
+        self._set_current_project_path(store.folder)
 
     def _heatmap_rebuild_recipe(self, volume, file_ids):
         from ..neuron_provenance import atlas_description
@@ -296,7 +442,10 @@ class ProjectWidgetMixin:
 
     def _restore_recipe_state(self, state):
         self._neuron_table.import_state(state)
-        self._apply_active_cluster_assignment()
+        # Restore the query's row colors while keeping cluster labels available.
+        revision = (state.get("active_set") or {}).get("revision")
+        preference = self._workflow.saved_query_color_preference(revision)
+        self._apply_active_cluster_assignment(recolor=preference is None)
 
     def _recipe_notification(self, message):
         self._recipe_status.setText(str(message))
@@ -313,6 +462,13 @@ class ProjectWidgetMixin:
     def _update_recipe_gates(self):
         flow = self.__dict__.get("_workflow")
         store = flow.store if flow else None
+        for label in (
+            self._stats_label,
+            self._flatmap_transform_status_label,
+            self._recipe_derivation,
+            self._recipe_layers_status,
+        ):
+            label.setVisible(bool(label.text()))
         saving_error = bool(store and store.error)
         pending = bool(flow and flow._pending)
         ready = (
@@ -326,7 +482,37 @@ class ProjectWidgetMixin:
         if query_panel:
             query_panel._validate_draft()
         self._rebuild_project_layers_btn.setEnabled(source_ready)
-        self._source_load_btn.setEnabled(ready)
+        settings = self._startup_settings
+        can_start = bool(
+            settings.project_root and store is None and self._project_task is None
+        )
+        self._source_load_btn.setEnabled(ready or can_start)
+        self._settings_btn.setEnabled(not pending and self._project_task is None)
+        new_temporary = self._quick_start_creates_project()
+        automatic = new_temporary and settings.auto_start_enabled
+        self._quick_start_btn.setVisible(bool(new_temporary or settings.parquet))
+        self._quick_start_btn.setEnabled((ready or can_start) and not automatic)
+        self._quick_start_btn.setText(
+            "Quick Start" if new_temporary else "Load Default"
+        )
+        if automatic:
+            tooltip = (
+                'Clear "Open the default Parquet on startup" in Settings '
+                "to use Quick Start."
+            )
+        elif new_temporary:
+            tooltip = "Start a new temporary project with " + (
+                settings.parquet or "a Parquet you choose"
+            )
+        else:
+            tooltip = f"Load into this project: {settings.parquet}"
+        self._quick_start_btn.setToolTip(tooltip)
+        if store is None:
+            self._recipe_folder_label.setText(
+                f"Temporary project root: {settings.project_root}"
+                if settings.project_root
+                else "Choose a project folder before loading data."
+            )
         self._neuron_table.setEnabled(source_ready)
         self._analysis_tab.setEnabled(
             bool(store and store.data["active_source"])
@@ -343,15 +529,12 @@ class ProjectWidgetMixin:
             and not saving_error
             and self._project_task is None
         )
-        self._save_project_btn.setEnabled(store is not None and not pending)
+        self._save_project_btn.setEnabled(
+            store is not None and not pending and self._project_task is None
+        )
         self._save_project_as_btn.setEnabled(ready)
         self._provenance_btn.setEnabled(store is not None)
         self._recipe_history_btn.setEnabled(store is not None)
-        self._locate_recipe_source_btn.setEnabled(
-            bool(store and store.data["active_source"])
-            and not pending
-            and self._project_task is None
-        )
         self._recipe_retry.setVisible(saving_error)
         self._new_recipe_project_btn.setEnabled(
             not pending and self._project_task is None
@@ -378,11 +561,23 @@ class ProjectWidgetMixin:
                 logger.exception("Could not create project")
                 self._recipe_notification(str(exc))
 
-    def _create_recipe_project(self, folder):
+    def _clear_recipe_source(self):
+        self._db = None
+        self._analysis_tab.set_database(None)
+        self._file_label.setText("No file loaded")
+        self._stats_label.clear()
+        self._flatmap_transform_status_label.clear()
+        self._flatmap_transform_status_label.setToolTip("")
+
+    def _create_recipe_project(self, folder, *, temporary_source=None):
         self._flush_recipe_layer_save()
-        store = ProvenanceStore.create(folder)
         context = self._capture_recipe_context()
         previous_store = self._workflow.store
+        store = (
+            create_temporary_project(folder)
+            if temporary_source is not None
+            else ProvenanceStore.create(folder)
+        )
         try:
             self._workflow.attach(store, close_previous=False)
             with self._workflow.restoring():
@@ -390,11 +585,10 @@ class ProjectWidgetMixin:
                 self._cluster_assignment_store.load_state({})
                 self._neuron_table.neuron_sets.load_state({})
                 self._neuron_table.populate([])
-            self._db = None
-            self._analysis_tab.set_database(None)
-            self._file_label.setText("No file loaded")
-            self._recipe_folder_label.setText(str(store.folder))
-            self._set_current_project_path(store.folder)
+            self._clear_recipe_source()
+            self._show_recipe_folder(store)
+            if temporary_source is not None:
+                self._load_parquet_path(temporary_source)
         except Exception:
             self._workflow.store = previous_store
             self._rollback_recipe_context(context)
@@ -403,7 +597,8 @@ class ProjectWidgetMixin:
         self._finish_recipe_context(context)
         if previous_store is not None:
             previous_store.close()
-        self._recipe_notification("Saved · Load a source Parquet to begin")
+        if temporary_source is None:
+            self._recipe_notification("Saved · Load a source Parquet to begin")
         return store
 
     def _open_recipe_project_dialog(self):
@@ -480,8 +675,7 @@ class ProjectWidgetMixin:
                     if path:
                         self._load_parquet_path(path)
                     else:
-                        self._db = None
-                        self._analysis_tab.set_database(None)
+                        self._clear_recipe_source()
                         self._neuron_table.populate([])
                     if state:
                         self._restore_recipe_state(state)
@@ -490,8 +684,7 @@ class ProjectWidgetMixin:
                     self._restore_recipe_interface(layers)
                 self._save_recipe_interface()
                 opened.checkpoint()
-                self._recipe_folder_label.setText(str(opened.folder))
-                self._set_current_project_path(opened.folder)
+                self._show_recipe_folder(opened)
             except Exception:
                 self._workflow.store = previous_store
                 self._rollback_recipe_context(context)
@@ -563,19 +756,8 @@ class ProjectWidgetMixin:
             publish,
         )
 
-    def _locate_recipe_source(self, source_id=None):
-        store = self._workflow.store
-        if store is None:
-            return
-        if source_id is None:
-            selected = self._neuron_table._sets_panel._definition(
-                self._neuron_table._sets_panel.selected_id()
-            )
-            source_id = (
-                selected.recipe["source_id"]
-                if selected and selected.recipe
-                else store.data["active_source"]
-            )
+    def _locate_recipe_source(self, source_id):
+        """Recover a missing recipe input without registering a new revision."""
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Locate the recorded source Parquet revision",
@@ -585,23 +767,25 @@ class ProjectWidgetMixin:
         if not path:
             return
 
-        def publish(identity):
-            store.update_source_location(source_id, identity)
-            if store.data["active_source"] == source_id:
-                state = store.state()
-                with self._workflow.restoring():
-                    self._load_parquet_path(path)
-                    if state:
-                        self._restore_recipe_state(state)
-            self._recipe_notification("Saved · Source location verified and updated")
-
         self._run_recipe_task(
             "Verifying source location",
             lambda progress, cancel: file_identity(
                 path, progress=progress, cancel_check=cancel
             ),
-            publish,
+            lambda identity: self._relink_recipe_source(source_id, identity),
         )
+
+    def _relink_recipe_source(self, source_id, identity):
+        store = self._workflow.store
+        store.update_source_location(source_id, identity)
+        if store.data["active_source"] == source_id:
+            state = store.state()
+            with self._workflow.restoring():
+                self._load_parquet_path(identity["path"])
+                if state:
+                    self._restore_recipe_state(state)
+                self._merge_recipe_set_catalog()
+        self._recipe_notification("Saved · Source location verified and updated")
 
     def _merge_recipe_set_catalog(self):
         catalog = self._workflow.store.data["saved_sets"]
@@ -625,6 +809,8 @@ class ProjectWidgetMixin:
         except Exception as exc:
             logger.exception("Project checkpoint failed")
             self._recipe_notification(str(exc))
+            return False
+        return True
 
     def _save_recipe_interface(self):
         from ..project_io import (
@@ -743,17 +929,36 @@ class ProjectWidgetMixin:
         if not folder:
             return
         try:
-            self._flush_recipe_layer_save()
-            destination = Path(folder)
+            destination = Path(folder).resolve()
+            store = self._workflow.store
+            if destination.is_relative_to(store.folder) or any(
+                (parent / TEMPORARY_MARKER).exists() for parent in destination.parents
+            ):
+                raise ProvenanceError(
+                    "Choose a folder outside the current and temporary projects."
+                )
             if any(destination.iterdir()):
                 raise ProvenanceError("Choose an empty folder for the project copy.")
-            self._workflow.flush()
+            if not self._checkpoint_recipe_project():
+                return
             shutil.copytree(
-                self._workflow.store.folder,
+                store.folder,
                 destination,
                 dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns(".project.lock", ".*.tmp"),
+                ignore=shutil.ignore_patterns(
+                    ".project.lock", ".*.tmp", TEMPORARY_MARKER
+                ),
             )
+            if is_temporary(store):
+                permanent = ProvenanceStore.open(destination)
+                try:
+                    self._workflow.attach(permanent)
+                except Exception:
+                    permanent.close()
+                    raise
+                self._show_recipe_folder(permanent)
+                self._recipe_notification(f"Saved · Now autosaving to {destination}")
+                return
             self._recipe_notification(
                 f"Project copy saved to {destination}; source Parquet remains external"
             )
@@ -761,23 +966,54 @@ class ProjectWidgetMixin:
             logger.exception("Project copy failed")
             self._recipe_notification(str(exc))
 
-    def _load_recipe_source(self, filepath):
-        self._workflow.require_project()
+    def _load_recipe_source(self, filepath, *, temporary=False):
+        settings = self._startup_settings
+        temporary = temporary or (
+            self._workflow.store is None and bool(settings.project_root)
+        )
+        if not temporary:
+            self._workflow.require_project()
+        elif self._workflow.store:
+            self._flush_recipe_layer_save()
+            self._workflow.require_project()
+
+        def verify(progress, cancelled):
+            if temporary:
+                validate_neuron_parquet(filepath)
+            return file_identity(filepath, progress=progress, cancel_check=cancelled)
 
         def verified(identity):
+            # Loading a moved original must keep the active set and history.
+            if not temporary:
+                store = self._workflow.store
+                source_id = store.data["active_source"]
+                if (
+                    source_id == identity["sha256"]
+                    and not Path(store.data["sources"][source_id]["path"]).is_file()
+                ):
+                    self._relink_recipe_source(source_id, identity)
+                    return
             self._verified_source_identity = identity
             try:
-                self._load_parquet_path(filepath)
+                if temporary:
+                    self._create_recipe_project(
+                        settings.project_root, temporary_source=filepath
+                    )
+                else:
+                    self._load_parquet_path(filepath)
             finally:
                 self._verified_source_identity = None
             self._recipe_notification("Saved")
+            if temporary:
+                self._review_temporary_projects()
 
         self._run_recipe_task(
             "Verifying source Parquet",
-            lambda progress, cancelled: file_identity(
-                filepath, progress=progress, cancel_check=cancelled
-            ),
+            verify,
             verified,
+            on_cancel=lambda: self._recipe_notification(
+                "Source verification cancelled."
+            ),
         )
 
     def _run_recipe_task(
@@ -1016,6 +1252,8 @@ class ProjectWidgetMixin:
             "folder_label": self._recipe_folder_label.text(),
             "file_label": self._file_label.text(),
             "stats_label": self._stats_label.text(),
+            "transform_label": self._flatmap_transform_status_label.text(),
+            "transform_tooltip": self._flatmap_transform_status_label.toolTip(),
             "saved_table": copy.deepcopy(self._saved_table_state),
             "layers": list(self.viewer.layers),
             "pending_layers": copy.deepcopy(self._recipe_pending_layers),
@@ -1050,6 +1288,8 @@ class ProjectWidgetMixin:
                     self.viewer.layers.insert(index, layer)
         self._file_label.setText(context["file_label"])
         self._stats_label.setText(context["stats_label"])
+        self._flatmap_transform_status_label.setText(context["transform_label"])
+        self._flatmap_transform_status_label.setToolTip(context["transform_tooltip"])
         self._recipe_folder_label.setText(context["folder_label"])
         self._set_current_project_path(context["project_path"])
 
