@@ -175,7 +175,14 @@ def test_compound_mask_refreshes_active_somas_across_empty_result(
                 owner._db, "get_soma_locations", wraps=owner._db.get_soma_locations
             ) as locations,
         ):
-            item = run(owner, qt_app, REGION, masks[name])
+            launch(owner, REGION, masks[name])
+            if name == "A" and color:
+                # Exercise the timer order observed on Windows. Inserting the
+                # trace projection emits highlights on both soma layers.
+                owner._soma_slice_projector._do_update_projection()
+                owner._slice_projector._do_update_projection()
+            wait_query(qt_app, owner._query_panel)
+            item = owner._workflow.active_set()
             repaint.assert_not_called()
             if not expected:
                 locations.assert_not_called()

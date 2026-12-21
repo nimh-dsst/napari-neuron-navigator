@@ -10658,9 +10658,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             return
 
         if not current:
-            if not self._last_soma_selection:
+            # Adding a projection sends highlights to both layers. An empty
+            # sibling cannot clear a selection made on the other layer.
+            previous = self._last_soma_selection
+            if not isinstance(previous, tuple) or previous[0] != id(layer):
                 return
-            self._last_soma_selection = current_key
+            self._last_soma_selection = set()
             self._neuron_table.select_file_ids([])
             return
 
