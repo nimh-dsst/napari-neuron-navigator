@@ -45,7 +45,7 @@ def run(owner, app, *conditions):
 
 
 @pytest.fixture
-def masks(owner, tmp_path, qt_app):
+def masks(owner, tmp_path, qt_app, request):
     source = tmp_path / "shared.parquet"
     rows = [
         {
@@ -68,6 +68,9 @@ def masks(owner, tmp_path, qt_app):
     pd.DataFrame(rows).to_parquet(source, index=False)
     owner._create_recipe_project(tmp_path / "project")
     owner._load_parquet_path(source)
+    # Qt may retain the widget until later. Release DuckDB's worker threads
+    # at the end of each case, including when setup or an assertion fails.
+    request.addfinalizer(owner._db.close)
     shape = (48, 32, 40)
     owner._atlas = SimpleNamespace(
         atlas_name="mask-fixture",
