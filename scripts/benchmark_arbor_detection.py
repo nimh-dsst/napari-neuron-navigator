@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import sys
@@ -61,8 +62,12 @@ def examples():
                 parents.append(parent)
                 parent = len(coords) - 1
         yield example(f"sampling-{density}", coords, parents)
+    yield from branches((127, 1023, 4095))
+
+
+def branches(sizes):
     rng = np.random.default_rng(190)
-    for n in (127, 1023, 4095):
+    for n in sizes:
         coords = np.zeros((n, 3))
         parents = [-1]
         for i in range(1, n):
@@ -72,14 +77,14 @@ def examples():
         yield example(f"branch-{n}", coords, parents)
 
 
-def run():
+def run(*, representative=False):
     print(json.dumps({"method": METHOD, **PARAMETERS}))
     reference = {}
     for reuse in (False, True):
         counts, reasons = Counter(), Counter()
         disconnected = 0
         start = perf_counter()
-        for tree in examples():
+        for tree in branches((39000,)) if representative else examples():
             lengths = np.linalg.norm(
                 tree.coordinates[1:] - tree.coordinates[tree.parent_ids[1:]], axis=1
             )
@@ -154,4 +159,10 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--representative",
+        action="store_true",
+        help="Time a single synthetic tree of 39,000 nodes instead of the small fixtures.",
+    )
+    run(**vars(parser.parse_args()))

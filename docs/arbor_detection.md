@@ -78,6 +78,16 @@ eigenvalue multiplicities or predict performance on a full reconstruction
 dataset. Review score distributions, disconnected labels, coverage and 3D
 geometry on representative data before scaling up.
 
+An additional single synthetic tree (`--representative`, 39,000 nodes)
+exercised a larger sparse solve with the same settings. Edge lengths spanned
+0.09455–9.78893 µm and weights 0.00005607–0.90978. The scores in order
+from k=2 through 8 were 1.43684e−6, 2.45825e−6, 3.67910e−6, 7.16076e−6,
+4.93868e−6, 1.36307e−5 and 2.03576e−5. Both implementations selected
+the same two connected arbors with no unresolved cases. Detector times
+were 2.80 s for independent fits and 0.66 s for reuse, with process peak
+RSS of 409,452,544 bytes. This measures detection alone on synthetic
+geometry, excluding voxel allocation, staging and Parquet I/O.
+
 ## Sidecar and report semantics
 
 **Build Arbor Profile** is an explicit, cancellable whole-source operation.
