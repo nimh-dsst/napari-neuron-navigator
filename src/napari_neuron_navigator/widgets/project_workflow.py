@@ -159,6 +159,8 @@ class ProjectWidgetMixin:
             notify=self._recipe_notification,
             flush_inputs=self._neuron_table.flush_query_edits,
             active_set_reference=lambda: self._neuron_table.active_set_reference,
+            name_selection=self._name_analysis_selection,
+            selection_saved=self._merge_recipe_set_catalog,
             query_color_preference=lambda: self._startup_settings.color_query_results,
         )
         self._neuron_table._workflow = self._workflow
@@ -1199,19 +1201,22 @@ class ProjectWidgetMixin:
             ),
         )
 
-    def _prepare_set_clustering(self, widget, worker):
-        from qtpy.QtWidgets import QMessageBox
+    def _name_analysis_selection(self):
+        from .set_name import request_set_name
 
-        from ..provenance_workflow import bind_worker_members, worker_member_ids
+        return request_set_name(self, self._workflow)
+
+    def _prepare_set_clustering(self, scope, file_ids):
+        """Resolve a filter preview before freezing the numerical request."""
+        from qtpy.QtWidgets import QMessageBox
 
         flow = self._workflow
         parent = flow.active_set()
         if parent is None:
             raise ProvenanceError("Select a saved set before clustering.")
         query = self._neuron_table.query()
-        scope = getattr(widget, "_selected_cluster_region_scope", lambda: "")()
         if scope == "selected" or not query.root.children and not query.text:
-            return
+            return file_ids
         choice = QMessageBox(self)
         choice.setWindowTitle("Choose Clustering Population")
         displayed = self._neuron_table.displayed_file_ids()
@@ -1230,18 +1235,14 @@ class ProjectWidgetMixin:
             name = request_set_name(self, flow)
             if name is None:
                 raise ProvenanceError("Clustering cancelled before computation.")
-            previous = worker_member_ids(worker)
             child = self._neuron_table.commit_filter(name)
             if child is None:
                 raise ProvenanceError("The filter could not be committed.")
-            ids = (
-                set(child.members)
-                if previous is None
-                else set(map(str, previous)) & set(child.members)
-            )
-            bind_worker_members(worker, sorted(ids))
-        elif choice.clickedButton() != all_members:
+            members = set(child.members)
+            return [fid for fid in file_ids if str(fid) in members]
+        if choice.clickedButton() != all_members:
             raise ProvenanceError("Clustering cancelled before computation.")
+        return file_ids
 
     def _capture_recipe_context(self):
         return {
@@ -1351,19 +1352,23 @@ class ProjectWidgetMixin:
             QWidget,
         )
 
+        from ..provenance_history import current_history, describe_step, step_title
+
         try:
             store = self._workflow.store
-            operations = (
-                list(store.data["operations"].values())
-                if history
-                else store.history(binding["operation_id"] if binding else None)
-            )
+            if history:
+                operations = list(store.data["operations"].values())
+            elif binding:
+                operations = store.history(binding["operation_id"])
+            else:
+                operations = current_history(
+                    store, self._cluster_assignment_store.sets()
+                )
         except Exception as exc:
             logger.exception("Could not display provenance")
             self._recipe_notification(str(exc))
             return
         dialog = QDialog(self)
-        from ..provenance_replay import step_title
         from ..provenance_transitions import operation_counts
 
         dialog.setWindowTitle("Project History" if history else "Data provenance")
@@ -1376,6 +1381,12 @@ class ProjectWidgetMixin:
         tabs.addTab(history_page, "History / Details")
         tree = QTreeWidget()
         tree.setHeaderLabels(["Step", "Input neurons", "Output neurons", "Status"])
+        records = []
+
+        def remember(node, record):
+            # Qt can coerce nested JSON values and integer types in QVariant.
+            node.setData(0, Qt.UserRole, len(records))
+            records.append(record)
 
         def add(item, parent=None):
             input_count, output_count = operation_counts(
@@ -1389,7 +1400,7 @@ class ProjectWidgetMixin:
                     item["status"].replace("_", " "),
                 ]
             )
-            node.setData(0, Qt.UserRole, item)
+            remember(node, item)
             (parent.addChild(node) if parent else tree.addTopLevelItem(node))
             return node
 
@@ -1397,11 +1408,18 @@ class ProjectWidgetMixin:
             add(item)
         if history:
             for replay in store.data.get("replays", {}).values():
-                parent = add({**replay, "kind": "Replay: " + replay["kind"]})
+                parent = add(replay)
+                parent.setText(0, "Replay — " + replay["kind"].replace("_", " "))
                 for step in replay["steps"]:
                     node = QTreeWidgetItem(
                         [
-                            step["kind"] + " · " + step.get("action", ""),
+                            step_title(
+                                store.data["operations"].get(
+                                    step.get("operation_id"), step
+                                )
+                            )
+                            + " · "
+                            + step.get("action", ""),
                             str(step["input_count"])
                             if step.get("input_count") is not None
                             else "",
@@ -1411,24 +1429,39 @@ class ProjectWidgetMixin:
                             step["status"].replace("_", " "),
                         ]
                     )
-                    node.setData(0, Qt.UserRole, step)
+                    remember(node, step)
                     parent.addChild(node)
         tree.setColumnWidth(0, 380)
         history_layout.addWidget(tree, 2)
+        details = QTabWidget()
+        summary = QTextEdit()
+        summary.setReadOnly(True)
         editor = QTextEdit()
         editor.setReadOnly(True)
-        tree.currentItemChanged.connect(
-            lambda current, _previous: (
-                editor.setPlainText(
-                    json.dumps(
-                        current.data(0, Qt.UserRole), indent=2, ensure_ascii=False
-                    )
-                )
-                if current
-                else None
+        details.addTab(summary, "Step summary")
+        details.addTab(editor, "Recorded JSON")
+
+        def inspect_step(current, _previous):
+            if not current:
+                summary.clear()
+                editor.clear()
+                return
+            item = records[current.data(0, Qt.UserRole)]
+            record = store.data["operations"].get(item.get("operation_id"), item)
+            text = describe_step(
+                record,
+                store.data,
+                region_structures=getattr(self._atlas, "structures", {}),
             )
-        )
-        history_layout.addWidget(editor, 1)
+            if record is not item:
+                text += f"\nReplay — {item.get('action', '')} · {item['status']}"
+                if item.get("error"):
+                    text += "\n" + item["error"]
+            summary.setPlainText(text)
+            editor.setPlainText(json.dumps(item, indent=2, ensure_ascii=False))
+
+        tree.currentItemChanged.connect(inspect_step)
+        history_layout.addWidget(details, 2)
         regenerate = QPushButton(
             "Regenerate to This Point — Replace Current Annotations"
         )
@@ -1438,7 +1471,7 @@ class ProjectWidgetMixin:
 
         def regenerate_selected():
             current = tree.currentItem()
-            operation = current.data(0, Qt.UserRole) if current else None
+            operation = records[current.data(0, Qt.UserRole)] if current else None
             if operation and operation.get("id") in store.data["operations"]:
                 dialog.accept()
                 self._regenerate_history_point(operation)

@@ -152,6 +152,7 @@ def main():
     analysis._n_clusters_spin.setValue(2)
     analysis._clustering_name_input.setText("Recipe voxel refinement")
     print(f"Voxel correlation on {len(selected)} selected neurons", flush=True)
+    owner._workflow.name_selection = lambda: "Recipe refinement input"
     analysis._run_corr_btn.click()
     wait(lambda: analysis._worker_thread is None and not owner._workflow._pending)
     second = owner._cluster_assignment_store.active
@@ -159,6 +160,11 @@ def main():
         analysis._progress_label.text()
     )
     assert set(second.input_file_ids) == set(selected)
+    binding = second.run_metadata["recipe"]["input_set"]
+    selection = owner._workflow.saved_sets().get(binding["set_id"])
+    assert selection.recipe["revision"] == binding["revision"]
+    assert set(selection.members) == set(selected)
+    assert owner._workflow.active_set().set_id != selection.set_id
     label = min(second.assignments.values())
     report["voxel_run"] = {
         "algorithm": "corrected Pearson/hierarchical/average",

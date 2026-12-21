@@ -6,6 +6,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .neuron_query import NeuronQuery, QueryCondition, QueryGroup
+from .provenance_history import (
+    describe_step,
+    legacy_selection,
+    population_inputs,
+    query_description,
+    step_title,
+    whole_source,
+)
 
 
 @dataclass(frozen=True)
@@ -47,8 +55,10 @@ class LineageGraph:
         for edge in self.edges:
             parents.setdefault(edge.target, []).append(edge.source)
         kept = {
-            n.id for n in self.nodes
-            if n.kind in {"set", "assignment"} and n.id not in deleted
+            n.id
+            for n in self.nodes
+            if (n.kind in {"set", "assignment"} or n.details.get("annotation"))
+            and n.id not in deleted
         }
         pending = list(kept)
         while pending:
@@ -100,8 +110,9 @@ def build_set_lineage(project, *, region_structures=None):
     """Read all catalog roots and published operations, independent of head."""
     nodes, edges = {}, set()
     operations = project.get("operations", {})
-    current_set_ids = {
-        item["set_id"] for item in project.get("saved_sets", {}).get("sets", ())
+    current = {
+        item["set_id"]: (item.get("recipe") or {}).get("operation_id")
+        for item in project.get("saved_sets", {}).get("sets", ())
     }
     sets = {}
     for operation in operations.values():
@@ -113,6 +124,19 @@ def build_set_lineage(project, *, region_structures=None):
                 recipe.get("revision", recipe.get("operation_id", "missing")),
             ] = item
     for item in project.get("saved_sets", {}).get("sets", ()):
+        for prior in item.get("revisions", ()):
+            revision = (prior.get("recipe") or {}).get("operation_id")
+            if revision:
+                sets.setdefault(
+                    (item["set_id"], revision),
+                    {
+                        **prior,
+                        "set_id": item["set_id"],
+                        "query": operations.get(revision, {})
+                        .get("parameters", {})
+                        .get("query"),
+                    },
+                )
         recipe = item.get("recipe") or {}
         sets[
             item["set_id"],
@@ -167,6 +191,34 @@ def build_set_lineage(project, *, region_structures=None):
             )
         return key
 
+    def scope_nodes(operation):
+        inputs = population_inputs(operation, operations)
+        if inputs:
+            parents = [set_reference(b, b.get("set_id")) for b in inputs]
+            if legacy_selection(operation):
+                key = f"selection:{operation['id']}"
+                nodes[key] = LineageNode(
+                    key,
+                    "operation",
+                    "Selected rows (legacy)",
+                    {"summary": "The original run did not publish a selection set."},
+                )
+                for parent in parents:
+                    edges.add(LineageEdge(parent, key, "scope", "selected rows"))
+                return [key]
+            return parents
+        if whole_source(operation):
+            return [source_node(operation.get("source_id"))]
+        key = f"missing:input:{operation['id']}"
+        nodes[key] = LineageNode(
+            key,
+            "missing",
+            "Historical input unavailable",
+            {"operation_id": operation["id"]},
+            status="missing",
+        )
+        return [key]
+
     for (identity, revision), item in sorted(sets.items()):
         recipe = item.get("recipe") or {}
         operation = operations.get(recipe.get("operation_id"), {})
@@ -178,8 +230,9 @@ def build_set_lineage(project, *, region_structures=None):
             item["name"],
             {
                 "set_id": identity,
-                "deleted": identity not in current_set_ids,
+                "deleted": identity not in current,
                 "revision": revision,
+                "historical": identity in current and current[identity] != revision,
                 "recipe": recipe,
                 "source_id": recipe.get("source_id"),
                 "expression": NeuronQuery.from_state(item.get("query")).description(
@@ -209,11 +262,13 @@ def build_set_lineage(project, *, region_structures=None):
         key = f"operation:{operation_id}"
         params = operation.get("parameters", {})
         request = params.get("request", {})
-        summary = operation["kind"]
+        summary = step_title(operation)
         if request.get("query"):
-            summary = NeuronQuery.from_state(request["query"]).description(
-                region_structures=region_structures
-            )
+            summary = query_description(request, region_structures)
+            if request.get("bindings", {}).get("origin") == "data_filter":
+                summary = "Filter · " + summary
+        elif params.get("selection_origin") == "selected_rows":
+            summary = f"Select {len(params['file_ids']):,} rows"
         elif params.get("operation"):
             summary = params["operation"].title()
         details = {
@@ -229,6 +284,9 @@ def build_set_lineage(project, *, region_structures=None):
         }
         details.update(
             expression=summary,
+            summary=describe_step(
+                operation, project, region_structures=region_structures
+            ),
             parameters={
                 "operation": params.get("operation", operation["kind"]),
                 "scope_set_id": request.get("scope_set_id"),
@@ -250,36 +308,20 @@ def build_set_lineage(project, *, region_structures=None):
             status=operation.get("status", "completed"),
         )
         edges.add(LineageEdge(key, set_node_id(identity, revision), "output", "result"))
-        parents = params.get("inputs") or (
-            [params["parent"]] if "parent" in params else []
-        )
-        if request.get("scope_set_id"):
-            parents = [
-                {
-                    "set_id": request["scope_set_id"],
-                    "operation_id": request["scope_revision"],
-                }
-            ]
-        if parents:
-            subtracting = params.get("operation") == "difference"
-            for index, parent in enumerate(parents):
-                edges.add(
-                    LineageEdge(
-                        set_reference(parent, parent.get("set_id")),
-                        key,
-                        "scope",
-                        ("subtract (B)" if index else "keep (A)")
-                        if subtracting
-                        else params.get("operation", "scope"),
-                        negated=subtracting and index > 0,
-                    )
-                )
-        else:
+        subtracting = params.get("operation") == "difference"
+        for index, parent in enumerate(scope_nodes(operation)):
             edges.add(
                 LineageEdge(
-                    source_node(operation.get("source_id")), key, "scope", "scope"
+                    parent,
+                    key,
+                    "scope",
+                    ("subtract (B)" if index else "keep (A)")
+                    if subtracting
+                    else params.get("operation", "scope"),
+                    negated=subtracting and index > 0,
                 )
             )
+        request = params.get("preview", request)
         query = NeuronQuery.from_state(request.get("query"))
         pinned = {
             s["set_id"]: s
@@ -295,7 +337,11 @@ def build_set_lineage(project, *, region_structures=None):
                             set_reference(binding, dependency),
                             key,
                             "criterion",
-                            "NOT set" if negated else "set criterion",
+                            "preview set"
+                            if "preview" in params
+                            else "NOT set"
+                            if negated
+                            else "set criterion",
                             negated,
                         )
                     )
@@ -311,13 +357,46 @@ def build_set_lineage(project, *, region_structures=None):
                     )
                 edges.add(
                     LineageEdge(
-                        assignment, key, "criterion", "cluster criterion", negated
+                        assignment,
+                        key,
+                        "criterion",
+                        "preview cluster"
+                        if "preview" in params
+                        else "cluster criterion",
+                        negated,
                     )
                 )
 
     for operation in operations.values():
+        if operation.get("status", "completed") != "completed":
+            continue
+        if operation.get("kind", "").startswith("annotations."):
+            edits = operation.get(
+                "annotation_delta", operation.get("transition", {}).get("edits", {})
+            )
+            if not edits:
+                continue
+            key = f"operation:{operation['id']}"
+            nodes[key] = LineageNode(
+                key,
+                "operation",
+                step_title(operation),
+                {
+                    "annotation": True,
+                    "id": operation["id"],
+                    "summary": describe_step(operation, project),
+                },
+                len(edits),
+            )
+            for parent in scope_nodes(operation):
+                edges.add(LineageEdge(parent, key, "scope", "annotate"))
+            origin = operation.get("parameters", {}).get("origin", {})
+            if origin.get("assignment_id"):
+                producer = assignment_key(origin["assignment_id"])
+                if producer in nodes or origin["assignment_id"] in assignment_producers:
+                    edges.add(LineageEdge(producer, key, "criterion", "cluster tags"))
         for assignment in operation.get("assignment_bindings", ()):
-            key = assignment_key(assignment["assignment_id"])
+            key = f"assignment:{assignment['assignment_id']}:{operation['id']}"
             details = {
                 name: value
                 for name, value in assignment.items()
@@ -329,32 +408,20 @@ def build_set_lineage(project, *, region_structures=None):
                     "label_colors",
                 }
             }
+            details["summary"] = describe_step(
+                {"kind": "clustering.run", **operation}, project
+            )
             nodes[key] = LineageNode(
                 key,
                 "assignment",
                 assignment["name"],
                 details,
-                len(assignment.get("input_file_ids", ())),
+                len(assignment["input_file_ids"])
+                if "input_file_ids" in assignment
+                else None,
             )
-            binding = operation.get("input_set")
-            if binding:
-                edges.add(
-                    LineageEdge(
-                        set_reference(binding, binding.get("set_id")),
-                        key,
-                        "scope",
-                        "cluster input",
-                    )
-                )
-            else:
-                edges.add(
-                    LineageEdge(
-                        source_node(operation.get("source_id")),
-                        key,
-                        "scope",
-                        "recorded input",
-                    )
-                )
+            for parent in scope_nodes(operation):
+                edges.add(LineageEdge(parent, key, "scope", "cluster input"))
     ordered_edges = tuple(
         sorted(edges, key=lambda e: (e.source, e.target, e.role, e.label))
     )

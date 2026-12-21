@@ -46,6 +46,7 @@ class ReconstructionMixin:
                     "status": "running",
                 }
                 self.steps.append(step)
+                self._verify_population_input(operation)
                 state = None
                 if not rebuild:
                     try:
@@ -132,6 +133,75 @@ class ReconstructionMixin:
             except ProvenanceError:
                 pass  # a durable running record is recovered as interrupted
             raise
+
+    def _verify_population_input(self, operation):
+        """Check explicit bindings on cache hits and rebuilds without migrating old runs."""
+        from .saved_populations import selection_query
+
+        params = operation["parameters"]
+        selection = params.get("selection_origin") == "selected_rows"
+        if not selection and params.get("input_scope") not in {
+            "whole_source",
+            "selected_rows",
+            "saved_set",
+        }:
+            return
+        ids = params["file_ids" if selection else "included_file_ids"]
+        if not selection:
+            inputs = params["worker"]["inputs"]
+            if operation["kind"] == "search.run":
+                request = inputs["request"]["fields"]
+                for field in (
+                    "candidate_file_ids",
+                    "reference_file_ids",
+                    "candidate_scope",
+                ):
+                    if request[field] != params["request"][field]:
+                        raise ReplayDiverged("Search inputs changed after preflight.")
+                worker_ids = request["candidate_file_ids"]
+            else:
+                worker_ids = inputs.get(
+                    "file_ids",
+                    inputs.get("settings", {}).get("fields", {}).get("file_ids"),
+                )
+                if params.get("request", {}).get("file_ids", ids) != ids:
+                    raise ReplayDiverged("Clustering inputs changed after preflight.")
+            if worker_ids != ids:
+                raise ReplayDiverged(
+                    "Analysis input order or membership changed during replay."
+                )
+            if params["input_scope"] == "whole_source":
+                return
+        binding = params.get("parent" if selection else "input_set") or {}
+        revision = binding.get("revision")
+        state = self._population_states.get(revision)
+        if (
+            state is None
+            or revision != binding.get("operation_id")
+            or binding.get("source_id") != operation["source_id"]
+            or binding.get("project_id") != self.store.project_id
+            or revision not in operation["parents"]
+            or not any(
+                s["set_id"] == binding.get("set_id")
+                and (s.get("recipe") or {}).get("operation_id") == revision
+                for s in state.get("neuron_sets", {}).get("sets", ())
+            )
+        ):
+            raise ReplayDiverged("Missing or divergent input set revision.")
+        members = set(state_members(state))
+        if selection:
+            if (
+                not set(ids) <= members
+                or sorted(ids) != operation["result_file_ids"]
+                or params["operation"] != "retain"
+                or operation["transition"]["input_cohort"] != revision
+                or operation["published_set"]["query"]
+                != selection_query(ids).to_state()
+            ):
+                raise ReplayDiverged("Selected membership changed during replay.")
+            return
+        if sorted(ids) != sorted(members):
+            raise ReplayDiverged("Analysis membership changed during replay.")
 
     def preflight(self, operations, *, rebuild):
         from .provenance_replay import WORKERS

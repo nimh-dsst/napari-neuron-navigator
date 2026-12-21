@@ -12,10 +12,26 @@ from .neuron_query import (
     QueryCondition,
     QueryGroup,
 )
-from .neuron_sets import NeuronSetStore, require_set_name
+from .neuron_sets import NeuronSet, NeuronSetStore, require_set_name
 from .neuron_state import NeuronEntry
 from .neuron_table_ops import GRAY_RGBA, distinct_colors_for_file_ids
-from .provenance_transitions import record_transition
+from .provenance_transitions import query_inputs, record_transition
+
+
+def set_binding(item):
+    """Pin identity separately from the display name and the mutable catalog."""
+    return {
+        **item.recipe,
+        "set_id": item.set_id,
+        "revision": item.recipe["operation_id"],
+        "name": item.name,
+    }
+
+
+def selection_query(ids):
+    """The saved condition must still work if the parent changes or is deleted."""
+    condition = QueryCondition("files", "in", tuple(ids), description="Selected rows")
+    return NeuronQuery(QueryGroup("all", (condition,)))
 
 
 def _population_entries(entries, members, *, color_query_results: bool | None):
@@ -54,7 +70,133 @@ class SavedPopulationWorkflow:
     def active_set(self):
         provider = self.__dict__.get("_active_set_reference_provider")
         reference = provider() if provider else self.snapshot().get("active_set")
-        return self.saved_sets().get(reference["set_id"]) if reference else None
+        if not reference:
+            return None
+        identity, revision = reference["set_id"], reference.get("revision")
+        current = self.saved_sets().get(identity)
+        if current and (current.recipe or {}).get("operation_id") == revision:
+            return current
+        # A regenerated Data table may display an earlier catalog revision.
+        producer = self.store.data["operations"].get(revision, {})
+        saved = producer.get("published_set")
+        if saved and saved["set_id"] == identity:
+            return NeuronSet(
+                saved["name"],
+                NeuronQuery.from_state(saved["query"]),
+                identity,
+                tuple(saved["members"]),
+                saved["recipe"],
+            )
+        if current:
+            for old in current.revisions:
+                if old["recipe"]["operation_id"] == revision:
+                    query = producer.get("parameters", {}).get("query")
+                    return NeuronSet(
+                        old["name"],
+                        NeuronQuery.from_state(query),
+                        identity,
+                        tuple(old["members"]),
+                        old["recipe"],
+                    )
+        return None
+
+    def capture_analysis_input(self, scope, file_ids, *, output_name=None):
+        """Resolve the population once, before starting asynchronous work."""
+        self.require_project(source=True)
+        if self._pending:
+            raise ProvenanceError("Finish the running project operation first.")
+        if scope == "whole_parquet" and file_ids is None:
+            return {"input_scope": "whole_source"}
+        parent = self.active_set()
+        if parent is None or not parent.recipe or parent.members is None:
+            raise ProvenanceError("Select a saved set before running the analysis.")
+        if parent.recipe["source_id"] != self.store.data["active_source"]:
+            raise ProvenanceError("The set belongs to another source revision.")
+        ids = list(map(str, file_ids if file_ids is not None else parent.members))
+        selected = scope in {"selected", "selected_rows"}
+        if len(set(ids)) != len(ids) or not set(ids) <= set(parent.members):
+            raise ProvenanceError(
+                "Analysis requires distinct members of the selected set."
+            )
+        if selected:
+            if not ids or file_ids is None:
+                raise ProvenanceError("Select rows before running the analysis.")
+            name = self.name_selection()
+            if name is None:
+                raise ProvenanceError("Analysis cancelled before saving the selection.")
+            if (
+                output_name
+                and name.strip().casefold() == output_name.strip().casefold()
+            ):
+                raise ProvenanceError(
+                    "Choose different names for the selection and Search result."
+                )
+            item = self._save_selection(parent, ids, name)
+            self.selection_saved()
+        else:
+            if set(ids) != set(parent.members):
+                raise ProvenanceError(
+                    "The table no longer matches the saved set revision."
+                )
+            item = parent
+        return {
+            "input_scope": "selected_rows" if selected else "saved_set",
+            "input_set": set_binding(item),
+            "included_file_ids": ids,
+        }
+
+    def _save_selection(self, parent, ids, name):
+        """Keep the explicit human input, independently of the preview or exclusions."""
+        state = self.snapshot()
+        preview = state.get("data_query") or {}
+        assignments, sets, uses_annotations = query_inputs(preview)
+        components = self.store.data.get("components", {})
+        bindings = {
+            "assignments": {
+                "sets": [
+                    {"assignment_id": a["assignment_id"], "name": a["name"]}
+                    for a in state.get("cluster_assignments", {}).get("sets", ())
+                    if a["assignment_id"] in assignments
+                ]
+            },
+            "sets": {
+                "sets": [
+                    {"set_id": s["set_id"], "recipe": s["recipe"], "name": s["name"]}
+                    for s in state.get("neuron_sets", {}).get("sets", ())
+                    if s["set_id"] in sets
+                ]
+            },
+            "assignment_dependencies": {
+                key: value
+                for key, value in components.get("assignments", {}).items()
+                if key in assignments
+            },
+        }
+        parents = [parent.recipe["operation_id"]]
+        parents.extend(
+            (s["recipe"] or {}).get("operation_id") for s in bindings["sets"]["sets"]
+        )
+        parents.extend(bindings["assignment_dependencies"].values())
+        if uses_annotations:
+            parents.append(components.get("annotations"))
+        return self._publish_population(
+            ids,
+            name=name,
+            kind="set.membership",
+            query=selection_query(ids),
+            parameters={
+                "operation": "retain",
+                "selection_origin": "selected_rows",
+                "parent": set_binding(parent),
+                "file_ids": ids,
+                "preview": {
+                    "query": preview,
+                    "bindings": bindings,
+                    "annotation_ref": self.annotation_ref,
+                },
+            },
+            parents=[p for p in parents if p],
+        )
 
     def capture_query_request(
         self, query, *, selected_set=False, bindings=None, name=""
@@ -364,7 +506,13 @@ class SavedPopulationWorkflow:
         if annotation_updates:
             self.annotation_ref = annotation_ref
             with self.restoring():
-                self.restore(annotations.apply(annotation_ref, self.snapshot()))
+                displayed = annotations.apply(annotation_ref, self.snapshot())
+                displayed["neuron_sets"] = definitions.to_state()
+                self.restore(displayed)
+        if kind == "search.run":
+            # The saved result may leave its parent displayed. Release the
+            # project controls even when no subsequent set selection occurs.
+            self._pending.pop(identity, None)
         self.notify(f"Saved set {item.name}: {len(members):,} neurons")
         return item
 
@@ -573,7 +721,6 @@ class SavedPopulationWorkflow:
                 *result.hits.to_dict("records"),
             ],
         )
-        self._pending.pop(operation_id, None)
         result.metadata["saved_set"] = {
             "set_id": item.set_id,
             "revision": item.recipe["operation_id"],

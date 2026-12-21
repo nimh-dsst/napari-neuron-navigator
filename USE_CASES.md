@@ -989,7 +989,16 @@ another run preserves the existing Data query. Columns are chosen individually.
 4. **Action:** Select one cluster's value and select all displayed rows with
    Ctrl+A or Cmd+A. Return to Analysis, choose **Voxel Correlation** and
    **Input neurons: Selected Rows**, enter `Voxel refinement`, and run.
-   **Expected:** Only the selected `file_id` values enter the refinement. The assignment records the input set/revision and exact included IDs. With a preview and All Set Members scope, explicitly choose the full parent or commit displayed matches as a child first.
+   Cancel **Name New Set** once, then repeat and enter `Rows for refinement`
+   and click **Create Set**.
+   **Expected:** Cancelling leaves the catalog and assignments unchanged.
+   Confirmation saves the selected visible rows as a reusable child even
+   when every displayed row was selected. The displayed parent, preview
+   and row selection remain in place. The assignment records the child's
+   revision and original ordered `file_id` values before numerical exclusions.
+   In **Project History → Set Lineage**, trace the assignment through
+   **Rows for refinement** to the original set. Check the preview criteria
+   in **Step summary** for the selection step.
    **Voxel refinement** is a new, initially visible sparse column. The parent
    assignment, its selected cohort, and run parameters remain recorded. The
    Data query still refers to **Soma comparison**.
@@ -1009,6 +1018,7 @@ another run preserves the existing Data query. Columns are chosen individually.
    **Expected:** The full saved cohort, named sparse assignments, source IDs,
    active query, and column choices return. Runtime matrices are not required
    for membership; matrix-dependent actions may require rerunning analysis.
+   Check cluster heatmap naming and batch creation separately in UC-008.
 8. **Action:** Delete a run referenced by a query, cancelling once first.
    **Expected:** Cancellation changes nothing. Confirmed deletion removes the
    assignment and its column but no neurons. The query remains visibly invalid
@@ -1019,13 +1029,20 @@ another run preserves the existing Data query. Columns are chosen individually.
    **Expected:** Name validation and request capture apply in both coordinate
    spaces. Cancelled/failed runs create no assignment and release their name.
    The existing node-count confirmation, numerical parameters, and clustering
-   algorithms retain their behavior.
+   algorithms retain their behavior. A confirmed selection remains available
+   after cancellation or failure. **Project History** shows that outcome.
+10. **Action:** With a filter preview, choose **All Set Members** and run
+    once with **All Set Members** in the confirmation, then repeat with
+    **Displayed Matches / Create Child Set** and name the child.
+    **Expected:** The first assignment links to the original set. The second
+    links to the filtered child. The reported input counts agree with each
+    population before any anatomical exclusions.
 
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never for the revised workflow
-- Updated: 2026-12-16
+- Updated: 2026-12-21
 - Notes: Automated query, column, naming, sparse-assignment, and persistence
   checks do not establish that this complete workflow passed in napari.
 
@@ -1171,10 +1188,15 @@ settings.
    **Expected:** Only a writable dedicated destination starts a project. Its path
    and save status are visible. Existing unrelated files are preserved.
 3. **Action:** Use **Project → Load Parquet**, create a set through Query, edit a tag and
-   note, and create a named clustering. Open **View Provenance**.
+   note, and create a named clustering. Open **View Provenance**. Select
+   each recorded operation and compare **Step summary** with **Recorded JSON**.
    **Expected:** The source reference, exact region query and subsequent operations
    appear in order. The **Set Lineage** tab shows population branches and dependencies without a Parquet scan. Completed changes report **Saved** without a separate save
    action. The project folder contains no copied neuron Parquet.
+   The summary identifies the input population, settings, outcome and affected
+   counts where available. Each committed edit appears as an operation on the
+   displayed revision. Editing a note creates no extra neuron set. Compare
+   **Project History** for failed attempts and replay outcomes.
 4. **Action:** Select two neurons and use **Add Heatmap → Single Heatmap**.
    Create **Individual Heatmaps** as well. Rename one layer, change its opacity,
    and hide another. Wait for **Saved**, then reopen the folder in a fresh viewer
@@ -3770,12 +3792,29 @@ provenance for inspection.
     hide and show its included deleted sets. A current-only export omits deleted
     branches. Plugin host actions stay disabled in standalone HTML. Saved
     records rebuild lineage without scanning source nodes.
+15. **Action:** Run a **Parquet superset** query with no conditions and name
+    it `All source neurons`. Use **Apply Filter / Create Set** to save a
+    smaller named child. Select at least two visible rows in that child
+    and run **Selected Rows** clustering as in UC-007. Change the selection,
+    rename the parent, save, reopen and inspect **Set Lineage** and
+    **Recorded JSON**. Regenerate the selection in a disposable project copy.
+    **Expected:** The source leads to the query and the saved all-neurons set.
+    Follow the filter to the named child, the saved selection and its assignment.
+    Membership and revision links survive each change. A legacy run with
+    insufficient evidence shows **Historical input unavailable**. A confirmed
+    whole-source run connects to the source directly.
+16. **Action:** Repeat from a mask query result with at least two usable
+    somas and a matching regional profile. Browse the region report, toggle
+    scene visibility and then apply a report tag. Reopen the project.
+    **Expected:** Browsing and display changes create no analysis population
+    or annotation. The tag operation shows its affected count on the displayed
+    set revision. The selection remains available with its mask ancestry.
 
 **Manual verification**
 
 - Status: Not run
 - Last verified: Never for the revised human workflow
-- Updated: 2026-12-17
+- Updated: 2026-12-21
 - Notes: Canonical-source scripted desktop acceptance and native light/dark
   rendering evidence are recorded separately in COMPOUND_QUERY_VALIDATION.md.
   Automated subtraction checks cover direction, empty results, repeated display

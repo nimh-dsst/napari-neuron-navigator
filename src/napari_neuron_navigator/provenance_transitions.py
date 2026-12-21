@@ -175,6 +175,7 @@ def dependencies(operation, before, after, components, source_root):
             parents.append(value)
 
     cohort = components.get("cohort") or source_root
+    add((params.get("input_set") or {}).get("operation_id"))
     if kind == "set.select":
         add(params["recipe"]["operation_id"])
     elif kind == "set.membership":
@@ -265,17 +266,48 @@ def operation_counts(operation, operations, sources):
     if kind == "source.open":
         return 0, source_count if source_count is not None else output_count
     if kind in {"clustering.run", "region.worker"}:
-        scope = inputs.get("file_ids", inputs.get("settings", {}).get("file_ids"))
-        input_count = len(scope) if scope is not None else source_count
+        settings = inputs.get("settings", {})
+        scope = params.get("included_file_ids")
+        if scope is None:
+            scope = inputs.get(
+                "file_ids", settings.get("fields", settings).get("file_ids")
+            )
+        input_count = (
+            len(scope)
+            if scope is not None
+            else (
+                source_count
+                if params.get("worker", {}).get("input_scope") == "whole_source"
+                else None
+            )
+        )
         if kind == "clustering.run":
             assignments = operation.get("result_assignments")
             output_count = len(assignments) if assignments is not None else None
         else:
             result = operation.get("result_file_ids")
             output_count = len(result) if result is not None else None
+    elif kind == "query.run":
+        request = params.get("request", {})
+        scope = request.get("scope_file_ids")
+        input_count = (
+            len(scope)
+            if scope is not None
+            else (source_count if "scope_file_ids" in request else None)
+        )
+        result = operation.get("result_file_ids")
+        output_count = len(result) if result is not None else None
     elif kind == "search.run":
-        scope = inputs.get("request", {}).get("fields", {}).get("candidate_file_ids")
-        input_count = len(scope) if scope is not None else source_count
+        scope = params.get("included_file_ids")
+        if scope is None:
+            scope = (
+                inputs.get("request", {}).get("fields", {}).get("candidate_file_ids")
+            )
+        input_count = (
+            len(scope)
+            if scope is not None
+            else (source_count if params.get("input_scope") == "whole_source" else None)
+        )
         result = operation.get("result_file_ids")
         output_count = len(result) if result is not None else None
     elif kind in {"region.atlas", "region.custom"}:
@@ -284,7 +316,8 @@ def operation_counts(operation, operations, sources):
     elif kind in {"data.query", "set.capture"}:
         output_count = transition.get("members_count")
     elif kind.startswith("annotations."):
-        output_count = len(transition.get("edits", {})) if transition else None
+        edits = operation.get("annotation_delta", transition.get("edits"))
+        output_count = len(edits) if edits is not None else None
     return input_count, output_count
 
 
@@ -313,6 +346,10 @@ def record_transition(store, operation, before, after, components):
         input_cohort = params["inputs"][0]["operation_id"]
     elif kind == "query.run":
         input_cohort = params.get("request", {}).get("scope_revision") or source_root
+    elif kind == "search.run" and params.get("input_scope"):
+        input_cohort = (params.get("input_set") or {}).get(
+            "operation_id"
+        ) or source_root
     if kind in {"project.recall", "project.return", "project.regenerate"}:
         input_cohort = params["recipe"]["operation_id"]
     ids_before = [str(row["file_id"]) for row in before.get("entries", ())]
