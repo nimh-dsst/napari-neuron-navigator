@@ -42,7 +42,7 @@ Unless a use case says otherwise:
 | [UC-005](#uc-005-view-selected-allen-isocortex-layers-as-a-flatmap-projection-or-stack) | View selected Allen-layer node counts as one projection or a compact stack | Not run |
 | [UC-006](#uc-006-inspect-and-query-custom-isocortex-layer-regions) | Inspect and query exact terminal regions grouped by Isocortex layer | Not run |
 | [UC-007](#uc-007-refine-and-save-multiple-cluster-assignments) | Preserve a soma clustering and refine selected neurons with a second method | Not run |
-| [UC-008](#uc-008-create-combined-individual-and-enhanced-neuron-heatmaps) | Create combined, individual or cluster heatmaps, enhance fine projections and blur heatmaps | Not run |
+| [UC-008](#uc-008-create-combined-individual-and-enhanced-neuron-heatmaps) | Create combined, individual or cluster heatmaps, enhance fine projections and blur heatmaps | Partially run |
 | [UC-009](#uc-009-start-automatically-save-and-reopen-a-project) | Configure quick startup, keep temporary work, autosave recipes and reopen verified data | Not run |
 | [UC-010](#uc-010-identify-axon-termini-and-prune-neurons-lacking-them) | Locate termini as childless axon-typed nodes, then select and remove the neurons that have none (see the annotation caution) | Partially run |
 | [UC-011](#uc-011-view-a-depth-free-2d-flatmap-and-per-neuron-vector-traces) | View a plain flatmap with no depth axis as a 2D heatmap or per-neuron vector traces, and place somas in the current render's space | Not run |
@@ -1177,10 +1177,15 @@ identify the run and cluster even when different runs use the same numbers.
 
 **Manual verification**
 
-- Status: Not run
-- Last verified: Never
+- Status: Partially run
+- Last verified: 2026-12-21 (#191 checks only)
 - Updated: 2026-12-21
-- Notes: Automated widget checks do not establish the visual result in napari.
+- Notes: The maintainer confirmed that all recommended #191 checks passed in
+  napari. These covered named assignments, cluster membership and colors,
+  individual and batch creation from Analysis, batch creation from Data,
+  preservation of earlier heatmaps, progress while scrolling, axis reordering,
+  both blur modes and project reopening. The older selected-neuron checks in
+  steps 1–10 remain **Not run**.
 
 ### UC-009: Start, Automatically Save, and Reopen a Project
 
