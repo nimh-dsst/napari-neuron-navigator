@@ -797,14 +797,10 @@ class _MutableBucket:
     terminus_count: int = 0
 
 
-def _process_neuron(
-    neuron: _NeuronData,
-    atlas: RegionalProfileAtlas,
-    traverser: AtlasVoxelTraverser,
-    *,
-    absolute_tolerance_um: float,
-    relative_tolerance: float,
-) -> _NeuronResult:
+def _validate_neuron(
+    neuron: _NeuronData, atlas: RegionalProfileAtlas | None = None
+) -> tuple[dict[int, int], int]:
+    """Validate one complete tree, optionally checking atlas membership."""
     file_id = neuron.file_id
     node_count = len(neuron.node_ids)
     issues: list[str] = []
@@ -816,8 +812,9 @@ def _process_neuron(
         issues.append(f"{file_id}: coordinates must all be finite")
     if np.any(neuron.region_ids < 0):
         issues.append(f"{file_id}: region_id values must be non-negative")
-    unknown_region_ids = sorted(
-        {int(value) for value in neuron.region_ids} - {0} - set(atlas.structures)
+    unknown_region_ids = (
+        sorted({int(value) for value in neuron.region_ids} - {0} - set(atlas.structures))
+        if atlas is not None else []
     )
     if unknown_region_ids:
         sample = ", ".join(str(value) for value in unknown_region_ids[:5])
@@ -872,7 +869,24 @@ def _process_neuron(
             f"Neuron graph validation failed for {file_id}.", issues=issues
         )
 
-    soma_index = int(soma_indices[0])
+    return node_index, int(soma_indices[0])
+
+
+def _process_neuron(
+    neuron: _NeuronData,
+    atlas: RegionalProfileAtlas,
+    traverser: AtlasVoxelTraverser,
+    *,
+    absolute_tolerance_um: float,
+    relative_tolerance: float,
+    on_allocation: Callable[
+        [int, tuple[int, str, str], float | None, bool], None
+    ] | None = None,
+) -> _NeuronResult:
+    """Optionally report each node (length None) or child-owned cable portion."""
+    node_index, soma_index = _validate_neuron(neuron, atlas)
+    file_id = neuron.file_id
+    node_count = len(neuron.node_ids)
     axis = atlas.left_right_axis
     soma_side = _soma_axis_side(
         float(neuron.coordinates[soma_index, axis]),
@@ -920,6 +934,8 @@ def _process_neuron(
         bucket.node_count += 1
         if terminus_mask[index]:
             bucket.terminus_count += 1
+        if on_allocation is not None:
+            on_allocation(index, key, None, bool(terminus_mask[index]))
 
     expected_lengths: list[float] = []
     allocated_lengths: list[float] = []
@@ -954,6 +970,8 @@ def _process_neuron(
             key = (portion.region_id, laterality.value, compartment.value)
             buckets[key].cable_lengths.append(portion.length_um)
             allocated_lengths.append(portion.length_um)
+            if on_allocation is not None:
+                on_allocation(child_index, key, portion.length_um, False)
 
     expected_total = math.fsum(expected_lengths)
     allocated_total = math.fsum(allocated_lengths)
