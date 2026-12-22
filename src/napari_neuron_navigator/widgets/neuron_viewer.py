@@ -130,7 +130,7 @@ from .reference_layers import (
     remove_region_segmentation,
 )
 from .region_selector import RegionSelectorWidget
-from .slice_projection import NeuronSliceProjector, SomaSliceProjector
+from .slice_projection import NeuronSliceProjector, SomaSliceProjector, _SomaStyle
 from .termini_section import TerminiSectionWidget
 
 if TYPE_CHECKING:
@@ -439,6 +439,92 @@ def _heatmap_contrast_limits(volume: np.ndarray) -> tuple[float, float]:
     return (0.0, upper)
 
 
+def _add_soma_labels(viewer, soma_df, colors, scale, on_selected, *, visible=True):
+    """Create selectable, immovable soma markers in database row order."""
+    file_ids = soma_df["file_id"].tolist()
+    layer = viewer.add_points(
+        soma_df[["x", "y", "z"]].values,
+        size=50,
+        face_color=np.array([colors[fid][:4] for fid in file_ids]),
+        border_color="white",
+        border_width=0.05,
+        text={
+            "string": soma_df["neuron_id"].astype(str).tolist(),
+            "size": 10,
+            "color": "white",
+            "visible": False,
+        },
+        name="Soma Labels",
+        opacity=0.7,
+        scale=scale,
+        visible=visible,
+        metadata={"file_ids": file_ids, "soma_labels": True},
+    )
+    try:
+        layer.mode = "select"
+        layer._move = lambda indices, position: None
+        layer.events.highlight.connect(on_selected)
+    except Exception:
+        viewer.layers.remove(layer)
+        raise
+    return layer
+
+
+def _is_soma_labels(layer) -> bool:
+    """Identify owned soma layers even after a rename or a napari name collision."""
+    return _layer_metadata(layer).get("soma_labels", layer.name == "Soma Labels")
+
+
+def _soma_point_groups(frame):
+    for fid, group in frame.groupby("file_id", sort=True):
+        coords = group[["x", "y", "z"]].to_numpy(dtype=np.float64)
+        yield fid, coords[np.isfinite(coords).all(axis=1)]
+
+
+def _sync_soma_styles(widget, color_map):
+    """Apply membership independently of table selection, filters and trace colors."""
+    projector = widget._soma_slice_projector
+    source = getattr(widget, "_soma_labels_source", None)
+    labels = [
+        layer for layer in widget._current_neuron_layers if _is_soma_labels(layer)
+    ]
+    changed = False
+    if source is not None and labels and hasattr(widget, "_startup_settings"):
+        entries = widget._neuron_table._entries
+        outside = frozenset(source["file_id"]).difference(entries)
+        style = _SomaStyle(outside, widget._startup_settings.somas)
+        changed = projector._style != style
+        if changed:
+            projector._style = style
+            widget._last_soma_selection = set()
+            # napari 0.9 ignores Points.shown when all axes are displayed.
+            # Filter the layer data, retaining the original rows for recall.
+            frame = source
+            if style.excluded:
+                frame = source[~source["file_id"].isin(style.excluded)]
+            ids = frame["file_id"].tolist()
+            for layer in labels:
+                if layer.metadata["file_ids"] != ids:
+                    with layer.events.highlight.blocker():
+                        layer.selected_data = set()
+                        layer.metadata["file_ids"] = ids
+                        layer.data = frame[["x", "y", "z"]].values
+                        if not layer.visible:
+                            layer.set_view_slice()
+                        layer.text.string = frame["neuron_id"].astype(str).tolist()
+                style.apply(layer)
+        color_map = style.colors(color_map)
+    for layer in labels:
+        ids = layer.metadata["file_ids"]
+        if ids:
+            layer.face_color = np.array(
+                [color_map.get(fid, _DEFAULT_NEURON_RGBA)[:4] for fid in ids]
+            )
+    projector.update_neuron_colors(color_map)
+    if changed and projector.projection_layer is not None:
+        projector._do_update_projection()
+
+
 class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
     """Main widget for viewing neurons with brain region filtering.
 
@@ -493,6 +579,10 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._comparison_window = None
             self._scene_render_modes: dict[object, str] = {}
             self._scene_display_state: dict[object, dict[str, object]] = {}
+            self._applying_mask_result = False
+            self._empty_mask_soma_source: tuple[str, str] | None = None
+            self._soma_labels_source = None
+            self._previous_mask_somas: tuple[tuple[str, str], set] | None = None
             self._layer_name_event_connections: dict[
                 int,
                 tuple[object, object, object],
@@ -10075,6 +10165,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                     coords,
                     size=self._point_size_spin.value(),
                     face_color=colors,
+                    # A transparent soma fill must not leave a visible ring.
+                    border_width=np.where(points_df["type"].values == 1, 0.0, 0.05),
                     name="Neuron Points",
                     opacity=opacity,
                     scale=scale,
@@ -10088,41 +10180,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         # --- Soma Labels ---
         soma_df = self._db.get_soma_locations(soma_file_ids) if soma_file_ids else None
+        self._soma_labels_source = soma_df
         if soma_df is not None and not soma_df.empty:
-            soma_coords = soma_df[["x", "y", "z"]].values
-            soma_fids = soma_df["file_id"].values.tolist()
-            soma_colors = np.array(
-                [
-                    render_color_map.get(fid, list(_DEFAULT_NEURON_RGBA))[:4]
-                    for fid in soma_fids
-                ]
+            soma_layer = _add_soma_labels(
+                self.viewer, soma_df, render_color_map, scale, self._on_soma_selected
             )
-            # Use neuron_id for the label text (shorter than file_id)
-            labels = soma_df["neuron_id"].astype(str).values.tolist()
-
-            soma_layer = self.viewer.add_points(
-                soma_coords,
-                size=50,
-                face_color=soma_colors,
-                border_color="white",
-                border_width=0.05,
-                text={
-                    "string": labels,
-                    "size": 10,
-                    "color": "white",
-                    "visible": False,
-                },
-                name="Soma Labels",
-                opacity=0.7,
-                scale=scale,
-                metadata={"file_ids": soma_fids},
-            )
-            soma_layer.mode = "select"
-            # Disable point movement — select mode allows clicking to
-            # select but dragging would move points; override _move to
-            # prevent that.
-            soma_layer._move = lambda indices, position: None
-            soma_layer.events.highlight.connect(self._on_soma_selected)
             self._current_neuron_layers.append(soma_layer)
 
         soma_projection_batch = self._build_soma_projection_batch(
@@ -10133,6 +10195,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         self._soma_slice_projector.set_scale(scale)
         self._soma_slice_projector.point_size = _SOMA_SLICE_PROJECTION_POINT_SIZE
         self._soma_slice_projector.add_soma_data_batch(soma_projection_batch)
+        _sync_soma_styles(self, render_color_map)
 
         # Hide neuron layers if currently in 2D mode (the ndisplay event
         # only fires on *changes*, so layers added while already in 2D
@@ -10206,6 +10269,221 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         """Collect neuron file IDs currently tracked in the scene state."""
         return set(self._scene_render_modes.keys())
 
+    def _edit_startup_settings(self):
+        previous = self._startup_settings.somas
+        super()._edit_startup_settings()
+        if self._startup_settings.somas != previous:
+            self._restore_previous_mask_somas()
+            _sync_soma_styles(self, self._build_effective_color_map())
+            self._sync_soma_projection_overlay_state()
+
+    def _prepare_somas(self, ids):
+        # An empty list means *all* somas to get_soma_locations.
+        if not ids:
+            return None, {}
+        frame = self._db.get_soma_locations(list(ids))
+        frame = frame[np.isfinite(frame[["x", "y", "z"]]).all(axis=1)]
+        if frame.empty:
+            return frame, {}
+        points = self._db.get_soma_points(frame["file_id"].tolist())
+        return frame, dict(_soma_point_groups(points))
+
+    def _restore_previous_mask_somas(self):
+        """Restore previously displayed rows when Data includes them again."""
+        if not self._previous_mask_somas:
+            return
+        source, previous = self._previous_mask_somas
+        store = self._workflow.store
+        if store is None or source != (store.project_id, store.data["active_source"]):
+            self._previous_mask_somas = None
+            return
+        remove = self._startup_settings.somas.remove_outside_data
+        entries = self._neuron_table._entries
+        if remove and previous.isdisjoint(entries):
+            return
+        labels = [
+            layer for layer in self._current_neuron_layers if _is_soma_labels(layer)
+        ]
+        if self._empty_mask_soma_source != source and not any(
+            layer in self.viewer.layers for layer in labels
+        ):
+            return
+        ids = previous.copy()
+        if self._soma_labels_source is not None:
+            ids.update(self._soma_labels_source["file_id"])
+        wanted = ids.intersection(entries) if remove else ids
+        self._applying_mask_result = True
+        try:
+            frame, coordinates = self._prepare_somas(wanted)
+            self._replace_mask_somas(labels, frame, coordinates, self._trace_ids())
+            remaining = ids - wanted
+            self._previous_mask_somas = (source, remaining) if remaining else None
+            self._empty_mask_soma_source = source if frame.empty else None
+            self._last_soma_selection = set()
+        except Exception as exc:
+            logger.exception("Could not restore earlier somas")
+            self._render_status_label.setText(f"Could not restore earlier somas: {exc}")
+        finally:
+            self._applying_mask_result = False
+
+    def _trace_ids(self):
+        return {
+            fid
+            for fid, mode in self._scene_render_modes.items()
+            if mode in {_SCENE_RENDER_MODE_FULL, _SCENE_RENDER_MODE_TRACES}
+        }
+
+    def _apply_mask_query_set(self, item) -> None:
+        """Select an accepted mask result without repainting existing traces."""
+        source = (item.recipe["project_id"], item.recipe["source_id"])
+        labels = [
+            layer for layer in self._current_neuron_layers if _is_soma_labels(layer)
+        ]
+        refresh = self._empty_mask_soma_source == source or any(
+            layer in self.viewer.layers for layer in labels
+        )
+        compare = not self._startup_settings.somas.remove_outside_data
+        # Prepare before changing Data. Remember only IDs when a mask
+        # displaces the previous display, never an entire saved population.
+        previous = set()
+        soma_df = None
+        coordinates = {}
+        if refresh:
+            if self._previous_mask_somas and self._previous_mask_somas[0] == source:
+                previous.update(self._previous_mask_somas[1])
+            if self._soma_labels_source is not None:
+                previous.update(self._soma_labels_source["file_id"])
+            if item.members:
+                ids = previous.union(item.members) if compare else item.members
+                soma_df, coordinates = self._prepare_somas(ids)
+
+        trace_ids = self._trace_ids()
+        # Even an overlapping trace still has its pre-query color. Carry that
+        # base state through successive masks so it survives leaving Data later.
+        trace_state = {}
+        for fid in trace_ids:
+            if fid in self._scene_display_state:
+                trace_state[fid] = self._scene_display_state[fid]
+                continue
+            color, visible = self._base_display_state_for_file_id(fid)
+            trace_state[fid] = {"color": color, "visible": visible}
+
+        self._applying_mask_result = True
+        try:
+            self._workflow.select_saved_set(item)
+            if refresh and compare and not item.members and labels:
+                # All prior points become comparison markers. Never pass an
+                # empty membership filter to the database.
+                _sync_soma_styles(self, {})
+                self._sync_soma_projection_overlay_state()
+            elif refresh:
+                self._replace_mask_somas(labels, soma_df, coordinates, trace_ids)
+                if compare:
+                    previous.clear()
+                else:
+                    previous.difference_update(item.members)
+                self._previous_mask_somas = (source, previous) if previous else None
+                # A zero-match result suspends the display until another mask
+                # matches. Clear Layers > Soma or Both cancels that intent.
+                self._empty_mask_soma_source = (
+                    source if soma_df is None or soma_df.empty else None
+                )
+            self._scene_display_state = trace_state
+            self._highlighted_file_ids = None
+            self._last_soma_selection = set()
+            self._neuron_table.set_added_file_ids(self._current_scene_file_ids())
+        finally:
+            self._applying_mask_result = False
+
+    def _replace_mask_somas(self, old_labels, soma_df, coordinates, trace_ids) -> None:
+        """Stage both soma representations before retiring either old one."""
+        table = self._neuron_table
+        colors = table.get_full_color_map()
+        for fid, visible in table.get_visibility_map().items():
+            if not visible:
+                colors[fid][3] = 0.0
+        soma_ids = [] if soma_df is None else soma_df["file_id"].tolist()
+        style = _SomaStyle(
+            frozenset(soma_ids).difference(colors), self._startup_settings.somas
+        )
+        colors = style.colors(colors)
+        modes = dict.fromkeys(trace_ids, _SCENE_RENDER_MODE_TRACES)
+        for fid in soma_ids:
+            modes[fid] = (
+                _SCENE_RENDER_MODE_FULL if fid in trace_ids else _SCENE_RENDER_MODE_SOMA
+            )
+
+        previous = self._soma_slice_projector
+        projector = SomaSliceProjector(
+            self.viewer,
+            tolerance=previous.tolerance,
+            point_size=previous.point_size,
+            highlight_callback=self._on_soma_selected,
+        )
+        scale = [1.0 / res for res in self._atlas.resolution]
+        projector.set_scale(scale)
+        projector._style = style
+        depth = self._capture_depth_state()
+        new_labels = None
+        try:
+            projector.enabled = self._show_slice_projection_cb.isChecked()
+            if soma_ids:
+                projector.add_soma_data_batch(
+                    {
+                        fid: (coords, tuple(colors[fid]))
+                        for fid, coords in coordinates.items()
+                    }
+                )
+                # Complete the first slice before retiring the previous one.
+                projector._do_update_projection()
+                new_labels = _add_soma_labels(
+                    self.viewer,
+                    soma_df,
+                    colors,
+                    scale,
+                    self._on_soma_selected,
+                    visible=False,
+                )
+                style.apply(new_labels)
+        except Exception:
+            if new_labels is not None:
+                self.viewer.layers.remove(new_labels)
+            projector.cleanup()
+            self._restore_depth_state(depth)
+            raise
+
+        for layer in old_labels:
+            layer.events.highlight.disconnect(self._on_soma_selected)
+            self._current_neuron_layers.remove(layer)
+            if layer in self.viewer.layers:
+                self.viewer.layers.remove(layer)
+        if new_labels is not None:
+            new_labels.name = "Soma Labels"
+            new_labels.visible = not self._soma_projection_active_in_2d()
+            self._current_neuron_layers.append(new_labels)
+        if previous.projection_layer is not None:
+            previous.projection_layer.events.highlight.disconnect(
+                self._on_soma_selected
+            )
+        previous.cleanup()
+        if projector.projection_layer is not None:
+            projector.projection_layer.name = "Soma Slice Projection"
+        self._soma_slice_projector = projector
+        self._soma_labels_source = soma_df
+        self._scene_render_modes = modes
+        self._restore_depth_state(depth)
+
+        # Only the soma nodes embedded in a trace cloud follow the query.
+        for layer in self._current_neuron_layers:
+            if layer.name == "Neuron Points":
+                meta = layer.metadata
+                base = meta["base_face_colors"]
+                for index in np.flatnonzero(np.asarray(meta["point_types"]) == 1):
+                    fid = meta["file_ids_per_point"][index]
+                    if modes.get(fid) == _SCENE_RENDER_MODE_FULL:
+                        base[index] = colors[fid]
+        self._sync_soma_projection_overlay_state()
+
     def _build_soma_projection_batch(
         self,
         file_ids: list[object],
@@ -10226,18 +10504,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         batch = {}
 
         if soma_points_df is not None and not soma_points_df.empty:
-            for file_id, group in soma_points_df.groupby("file_id", sort=True):
-                coords = group[["x", "y", "z"]].values.astype(np.float64)
+            for file_id, coords in _soma_point_groups(soma_points_df):
                 batch[file_id] = (coords, color_map.get(file_id, default_color))
 
         missing_file_ids = [fid for fid in file_ids if fid not in batch]
         if missing_file_ids and self._db is not None:
             missing_soma_points_df = self._db.get_soma_points(missing_file_ids)
             if not missing_soma_points_df.empty:
-                for file_id, group in missing_soma_points_df.groupby(
-                    "file_id", sort=True
-                ):
-                    coords = group[["x", "y", "z"]].values.astype(np.float64)
+                for file_id, coords in _soma_point_groups(missing_soma_points_df):
                     batch[file_id] = (coords, color_map.get(file_id, default_color))
 
         return batch
@@ -10281,21 +10555,19 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         if hide_soma_points:
             colors[soma_mask, 3] = 0.0
         else:
-            # Clearing Soma also suppresses raw soma markers in trace point
-            # clouds, including after recoloring or rebuilding the scene.
+            # Outside Data, only the dedicated comparison marker should
+            # appear. A raw soma disc would obscure its shape and color.
             scene_modes = getattr(self, "_scene_render_modes", {})
-            traces_only_ids = {
-                fid
-                for fid, mode in scene_modes.items()
-                if mode == _SCENE_RENDER_MODE_TRACES
-            }
+            table = getattr(self, "_neuron_table", None)
+            entries = getattr(table, "_entries", None)
             point_file_ids = meta.get("file_ids_per_point", [])
-            if traces_only_ids and len(point_file_ids) == len(point_types):
-                traces_only = np.array(
-                    [fid in traces_only_ids for fid in point_file_ids],
-                    dtype=bool,
-                )
-                colors[soma_mask & traces_only, 3] = 0.0
+            if len(point_file_ids) == len(point_types):
+                for i in np.flatnonzero(soma_mask):
+                    fid = point_file_ids[i]
+                    if scene_modes.get(fid) == _SCENE_RENDER_MODE_TRACES or (
+                        entries is not None and fid not in entries
+                    ):
+                        colors[i, 3] = 0.0
         layer.face_color = colors
 
     def _sync_soma_projection_overlay_state(self) -> None:
@@ -10305,7 +10577,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             self._render_mode_combo.currentText() == "Points"
         )
         for layer in self._current_neuron_layers:
-            if layer.name == "Soma Labels" and self.viewer.dims.ndisplay == 2:
+            if _is_soma_labels(layer) and self.viewer.dims.ndisplay == 2:
                 layer.visible = not projection_active
             elif layer.name == "Neuron Points":
                 self._set_neuron_points_soma_visibility(layer, hide_soma_points)
@@ -10375,6 +10647,14 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         if entry is not None:
             return list(entry.color), bool(entry.visible)
 
+        # A missing table row returns gray from get_color(), even when the
+        # corresponding trace has a known color and visibility in the scene.
+        state = getattr(self, "_scene_display_state", {}).get(file_id)
+        if isinstance(state, dict):
+            return list(state.get("color", _DEFAULT_NEURON_RGBA)), bool(
+                state.get("visible", True)
+            )
+
         color_getter = getattr(self._neuron_table, "get_color", None)
         visibility_getter = getattr(self._neuron_table, "get_visibility_map", None)
         if callable(color_getter):
@@ -10382,13 +10662,6 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             visible_map = visibility_getter() if callable(visibility_getter) else {}
             visible = bool(visible_map.get(file_id, True))
             return color, visible
-
-        scene_state = getattr(self, "_scene_display_state", {})
-        state = scene_state.get(file_id)
-        if isinstance(state, dict):
-            color = state.get("color", _DEFAULT_NEURON_RGBA)
-            visible = bool(state.get("visible", True))
-            return list(color), visible
 
         return list(_DEFAULT_NEURON_RGBA), True
 
@@ -10420,6 +10693,11 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
     def _update_layer_colors(self, color_map: dict[str, list[float]]) -> None:
         """Apply a color map to all neuron layers."""
         default_color = list(_DEFAULT_NEURON_RGBA)
+        # An explicit repaint brings in-table traces back to the table palette.
+        scene_state = getattr(self, "_scene_display_state", {})
+        if scene_state:
+            for fid in scene_state.keys() & self._neuron_table._entries.keys():
+                scene_state.pop(fid)
 
         for layer in self._current_neuron_layers:
             if layer.name == "Neuron Lines":
@@ -10446,18 +10724,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
                     layer.metadata = meta
                     layer.face_color = colors
 
-            elif layer.name == "Soma Labels":
-                meta = layer.metadata or {}
-                fids = meta.get("file_ids", [])
-                if fids:
-                    colors = np.array(
-                        [color_map.get(fid, default_color)[:4] for fid in fids]
-                    )
-                    layer.face_color = colors
-
         # Update slice projector
         self._slice_projector.update_neuron_colors(color_map)
-        self._soma_slice_projector.update_neuron_colors(color_map)
+        _sync_soma_styles(self, color_map)
         self._sync_soma_projection_overlay_state()
 
     def _apply_neuron_colors(self, changed: dict[str, list[float]]) -> None:
@@ -10481,11 +10750,22 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         non-selected rendered neurons are dimmed to alpha=0.1. When nothing
         is selected or all are selected, highlighting is cleared.
         """
+        # Import and assignment restoration each emit selection changes. Keep
+        # the signals for table consumers without repainting the old scene.
+        if getattr(self, "_applying_mask_result", False):
+            return
+        self._restore_previous_mask_somas()
         if not self._current_neuron_layers:
             self._highlighted_file_ids = None
             return
 
         rendered_ids = set(getattr(self, "_scene_render_modes", {}).keys())
+        entries = self._neuron_table._entries
+        if any(
+            entry.added_to_scene != (fid in rendered_ids)
+            for fid, entry in entries.items()
+        ):
+            self._neuron_table.set_added_file_ids(rendered_ids)
         selected = set(selected_file_ids) & rendered_ids
         if not selected or selected == rendered_ids:
             # Nothing selected or everything selected → clear highlight
@@ -10503,6 +10783,8 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         We track the previous selection and only process when it actually
         changes to avoid expensive color updates on every mouse move.
         """
+        if getattr(self, "_applying_mask_result", False):
+            return
         layer = event.source
         current = set(layer.selected_data)
         file_ids = layer.metadata.get("file_ids", [])
@@ -10522,9 +10804,12 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             return
 
         if not current:
-            if not self._last_soma_selection:
+            # Adding a projection sends highlights to both layers. An empty
+            # sibling cannot clear a selection made on the other layer.
+            previous = self._last_soma_selection
+            if not isinstance(previous, tuple) or previous[0] != id(layer):
                 return
-            self._last_soma_selection = current_key
+            self._last_soma_selection = set()
             self._neuron_table.select_file_ids([])
             return
 
@@ -10570,7 +10855,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         clear_soma = layer_kind in {"soma", "both"}
         retained_layers = []
         for layer in self._current_neuron_layers:
-            is_soma = layer.name == "Soma Labels"
+            is_soma = _is_soma_labels(layer)
             if not (clear_soma if is_soma else clear_traces):
                 retained_layers.append(layer)
                 continue
@@ -10581,6 +10866,9 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
 
         self._current_neuron_layers[:] = retained_layers
         if reset_render_state:
+            if clear_soma:
+                self._empty_mask_soma_source = None
+                self._previous_mask_somas = None
             scene_state = getattr(self, "_scene_display_state", None)
             if layer_kind == "both":
                 self._scene_render_modes.clear()
@@ -10603,6 +10891,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
         if clear_traces:
             self._slice_projector.clear()
         if clear_soma:
+            self._soma_labels_source = None
             self._soma_slice_projector.clear()
         if layer_kind == "soma":
             self._sync_soma_projection_overlay_state()
@@ -11006,7 +11295,7 @@ class NeuronViewerWidget(ProjectWidgetMixin, QWidget):
             not visible and self._render_mode_combo.currentText() == "Points"
         )
         for layer in self._current_neuron_layers:
-            if not visible and layer.name == "Soma Labels":
+            if not visible and _is_soma_labels(layer):
                 layer.visible = True
                 continue
             if show_points_in_2d and layer.name == "Neuron Points":

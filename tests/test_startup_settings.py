@@ -22,6 +22,26 @@ def test_existing_preferences_default_to_color():
     startup_settings._preferences().setValue("startup", '{"max_projects": 7}')
     assert StartupSettings.load() == StartupSettings(max_projects=7)
     assert StartupSettings.load().color_query_results is True
+    somas = StartupSettings.load().somas
+    assert somas.remove_outside_data
+    assert somas.symbol == "square"
+    assert somas.color == "#ffffff"
+
+
+def test_soma_preferences_round_trip_without_changing_the_startup_record():
+    settings = StartupSettings(max_projects=7, color_query_results=False)
+    settings.save()
+    previous = startup_settings._preferences().value("startup")
+    somas = replace(
+        settings.somas, remove_outside_data=False, symbol="diamond", color="#204080"
+    )
+    updated = replace(settings, somas=somas)
+    updated.save()
+    assert StartupSettings.load() == updated
+    assert startup_settings._preferences().value("startup") == previous
+    for invalid in ({"symbol": "bad"}, {"color": "#zzz"}, {"remove_outside_data": 1}):
+        with pytest.raises(ValueError):
+            replace(somas, **invalid)
 
 
 def test_invalid_defaults_leave_saved_values_intact(tmp_path):
