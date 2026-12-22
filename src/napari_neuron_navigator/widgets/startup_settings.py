@@ -3,8 +3,10 @@
 from pathlib import Path
 
 from qtpy.QtCore import Qt
+from qtpy.QtGui import QColor
 from qtpy.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -19,7 +21,14 @@ from qtpy.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..startup_settings import ATLAS_OPTIONS, MAX_MIB, MAX_PROJECTS, StartupSettings
+from ..startup_settings import (
+    ATLAS_OPTIONS,
+    MAX_MIB,
+    MAX_PROJECTS,
+    SOMA_SYMBOLS,
+    SomaDisplaySettings,
+    StartupSettings,
+)
 
 
 class StartupSettingsDialog(QDialog):
@@ -27,7 +36,7 @@ class StartupSettingsDialog(QDialog):
         super().__init__(parent)
         self.settings = settings
         self.setWindowTitle("Neuron Navigator Settings")
-        self.resize(660, 640)
+        self.resize(660, 720)
         layout = QVBoxLayout(self)
         projects = QGroupBox("Temporary projects")
         project_layout = QVBoxLayout(projects)
@@ -96,6 +105,29 @@ class StartupSettingsDialog(QDialog):
             "Give each neuron in a new query result a palette color or show all in gray."
         )
         display_layout.addRow("Query result colors", self.query_result_colors)
+        self.remove_outside_data = QCheckBox("Remove somas outside the Data table")
+        self.remove_outside_data.setToolTip(
+            "Show only previously added somas that belong to Data. "
+            "Uncheck to keep earlier somas for comparison, including across mask queries."
+        )
+        self.remove_outside_data.setChecked(settings.somas.remove_outside_data)
+        display_layout.addRow(self.remove_outside_data)
+        self.soma_symbol = QComboBox()
+        for symbol, label in SOMA_SYMBOLS.items():
+            self.soma_symbol.addItem(label, symbol)
+        self.soma_symbol.setCurrentIndex(
+            self.soma_symbol.findData(settings.somas.symbol)
+        )
+        self.soma_color = QPushButton()
+        self._set_soma_color(QColor(settings.somas.color))
+        self.soma_color.clicked.connect(self._choose_soma_color)
+        comparison = QHBoxLayout()
+        comparison.addWidget(self.soma_symbol)
+        comparison.addWidget(self.soma_color)
+        display_layout.addRow("Somas outside Data", comparison)
+        for control in (self.soma_symbol, self.soma_color):
+            control.setDisabled(self.remove_outside_data.isChecked())
+            self.remove_outside_data.toggled.connect(control.setDisabled)
         layout.addWidget(display)
 
         self.root.textChanged.connect(self._update_controls)
@@ -115,6 +147,21 @@ class StartupSettingsDialog(QDialog):
         label = QLabel(text)
         label.setWordWrap(True)
         return label
+
+    def _set_soma_color(self, color):
+        self._comparison_color = color
+        self.soma_color.setText(f"Color {color.name().upper()}…")
+        foreground = "black" if color.lightness() > 127 else "white"
+        self.soma_color.setStyleSheet(
+            f"QPushButton:enabled {{ background-color: {color.name()}; color: {foreground}; }}"
+        )
+
+    def _choose_soma_color(self):
+        color = QColorDialog.getColor(
+            self._comparison_color, self, "Choose color for somas outside Data"
+        )
+        if color.isValid():
+            self._set_soma_color(color)
 
     def _path(self, form, label, value, *, directory=False):
         edit = QLineEdit(value)
@@ -160,6 +207,11 @@ class StartupSettingsDialog(QDialog):
                 flatmap_cache=path(self.cache),
                 auto_start=self.auto_start.isChecked(),
                 color_query_results=self.query_result_colors.currentData(),
+                somas=SomaDisplaySettings(
+                    remove_outside_data=self.remove_outside_data.isChecked(),
+                    symbol=self.soma_symbol.currentData(),
+                    color=self._comparison_color.name(),
+                ),
             )
             settings.save()
         except (OSError, ValueError, RuntimeError) as exc:

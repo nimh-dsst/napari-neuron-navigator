@@ -3863,11 +3863,46 @@ explicit coordinate interpretation and optional nearest-neighbor alignment.
    **Expected:** The unaligned mask survives as an editor source but is absent
    from atlas query selection. Alignment creates another mask from saved voxels
    without requiring the original NRRD file to remain available.
+8. **Action:** In **Data → Project → Settings... → Display**, check
+   **Remove somas outside the Data table** (the default) and click **Save**.
+   With a matching atlas, choose a region containing at least eight
+   somas. Record the region, source, atlas, mask names and revisions, and
+   expected `file_id` values. Use native masks A and B with overlapping
+   membership, C disjoint from both, and a positive mask outside the cohort.
+   Combine **Atlas region** and **Mask membership** with **All rules (AND)**,
+   **Soma** and **Parquet superset**. Start with **Clear Layers → Both**.
+   Run A, then use **Add Soma Only** for its members. Repeat A in **Gray**
+   and B, C, the outside mask and B again in **Color**, following UC-021
+   for the settings and giving each run a new name.
+   **Expected:** The first query leaves the empty scene alone. After adding
+   somas, each accepted result replaces the displayed somas and their slice
+   projection. Compare colors to Data by `file_id`, including shared display
+   IDs. The outside mask saves an empty set and removes all soma points.
+   B brings back just its own somas. No reselection is needed.
+9. **Action:** Repeat with **Selected set** scope, then cancel a running query
+   or edit its mask. In another run, recall a different set before completion.
+   **Expected:** The scoped result respects its input membership. Cancellation
+   or a discarded result leaves the display intact. If a different set was
+   recalled, a successful background result is saved without taking over Data
+   or refreshing its somas.
+
+**Automated reproduction for #192**
+
+The offscreen widget test uses eight synthetic MOs neurons (fixture region
+11), each with display ID `shared` and distinct file IDs `s1/shared` through
+`s8/shared`. The grid is `(48, 32, 40)` at 1 µm. Soma x coordinates are
+`10, 11, 14, 16, 20, 25, 31, 38` at y = 20 and z = 30. A covers the first
+three somas, B covers 3–5, C covers 6–7 and the outside mask covers x = 44.
+With hierarchical Ward soma clustering at both six and five clusters, the
+original display kept 1–3 after B and showed three gray somas after zero
+matches. The regression expects B to show 3–5 and zero matches to show none.
+This fixture is independent of the desktop check above.
 
 **Manual verification**
 
 - Status: **Not run**
 - Date recorded: **2026-12-04**
+- Mask-result display steps added **2026-12-21**. Desktop status **Not run**.
 - Notes: Real Qt tests exercise NRRD import/alignment and loaded Image/Labels TIFF registration, querying,
   source-provenance preservation, grid/type/atlas rejection, repeat registration,
   and float-image project persistence. The complete manual workflow remains to
@@ -3945,12 +3980,56 @@ keeping neuron traces. Atlas/reference layers, heatmaps, and Data rows remain.
    updates in one batch; scene/heatmap cell refreshes create no annotation-edit
    records. Set membership, tags and notes remain unchanged. A real subsequent
    tag/note edit still creates one saved annotation operation.
+8. **Action:** Repeat the mask sequence in UC-028 with a mix of **Add Full
+   Neurons** and **Add Soma Only**. Include traces both inside and outside B.
+   Hide a matching neuron in Data. Record the trace colors and positions.
+   Inspect **Soma Labels**, **Show in 2D slices** and **Added** in 2D and 3D.
+   **Expected:** Trace geometry, colors and slice projections stay in place.
+   Old soma selections disappear. Only matching somas with coordinates get
+   markers, using the result colors from UC-021 and respecting visibility.
+   Excluded raw soma markers stay hidden even inside retained point clouds.
+   **Added** reflects remaining geometry. The reference, heatmap and masks
+   remain intact. Project History shows no annotation edits from the refresh.
+9. **Action:** Run the outside mask while somas are displayed. Choose
+   **Clear Layers → Soma** before running B again. Repeat with **Both**.
+   **Expected:** Neither run adds somas automatically. Clearing **Soma** keeps
+   the traces, and **Both** leaves the neuron scene empty. Adding somas
+   manually enables subsequent mask refreshes again.
+10. **Action:** Use the overlapping A and B sets and disjoint C from UC-028.
+    Start with **Remove somas outside the Data table** checked in
+    **Data → Project → Settings... → Display**. Clear both layers, recall
+    A, select its members and click **Add Soma Only**. Deselect one row
+    while keeping another selected. Use **Sets → Recall Set** to switch to
+    B, C and A. Repeat after running a new mask query for C.
+    **Expected:** Deselecting a row dims its marker. Recalling B shows just
+    the overlap with A. C shows no markers until its somas are added or its
+    mask query runs. Recalling A brings back the original somas. Compare
+    the visible markers in 2D and 3D by `file_id`.
+11. **Action:** Clear both layers and add A's somas again. Uncheck
+    **Remove somas outside the Data table** and click **Save**. Recall B,
+    then run the mask query for B twice, followed by the outside mask.
+    **Expected:** Recall keeps A's somas in place. Members of B take their
+    Data colors and the other somas appear as white squares. Running B
+    adds its new matches once. A zero-match query leaves all previously
+    displayed somas as white squares. Neither mode adds markers to a scene
+    with no active soma display.
+12. **Action:** Under **Somas outside Data**, choose **Diamond** and a
+    distinctive color. Try **Cancel**, then repeat with **Save**. Toggle
+    **Show in 2D slices**, recall A, and reopen settings after restarting
+    the plugin. Finally, restore the default square, white and checked
+    settings and try **Clear Layers → Soma** followed by recall.
+    **Expected:** Cancel leaves the previous style in place. Save updates the
+    comparison markers immediately in both views. Returning neurons use
+    their Data colors and circular markers. The settings persist across
+    sessions. Explicit clearing prevents recall from restoring old somas.
+    Changing these display preferences makes no annotation edits.
 
 **Manual verification**
 
 - Status: **Not run**
 - Date recorded: **2026-11-12**
-- Updated: **2026-12-03**
+- Updated: **2026-12-21**. Desktop status for steps 8–9 **Not run**.
+- Added **2026-12-22**. Desktop status for steps 10–12 **Not run**.
 - Notes: Automated checks exercise the Qt menu, independent 2D/3D clearing,
   retained layers and table metadata, repeated clearing, raw soma suppression,
   and adding only selected somas or traces after a partial clear. The complete
