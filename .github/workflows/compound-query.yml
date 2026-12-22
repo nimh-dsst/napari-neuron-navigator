@@ -9,13 +9,17 @@ on:
 
 jobs:
   compound-query:
-    name: Query and WebEngine — ${{ matrix.os }}
+    name: Query and WebEngine — ${{ matrix.check_label || matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15, ubuntu-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        include:
+          # Keep the check name required by dev and main independent of runs-on.
+          - os: macos-latest
+            check_label: macos-15
     env:
       QT_API: pyqt6
       NN_TEST_ARTIFACT_DIR: test-results/screenshots
