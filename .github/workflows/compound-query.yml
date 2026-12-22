@@ -66,7 +66,7 @@ jobs:
         run: xvfb-run -a pixi run -e ci test-lineage-rendering --log-cli-level=INFO --junitxml=test-results/lineage-rendering.xml
       - name: Upload test evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: compound-query-${{ matrix.os }}
           path: test-results/

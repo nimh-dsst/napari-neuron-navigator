@@ -67,7 +67,7 @@ jobs:
 
       - name: Upload regional-profile test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: region-profile-windows-results
           path: test-results/region-profile.xml
