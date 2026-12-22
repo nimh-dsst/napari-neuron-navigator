@@ -8,10 +8,13 @@ exact slice plane, these projectors show geometry within a configurable slab.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 from qtpy.QtCore import QTimer
+
+from ..startup_settings import SomaDisplaySettings
 
 if TYPE_CHECKING:
     import napari
@@ -522,6 +525,35 @@ class NeuronSliceProjector:
         self._source_data.clear()
 
 
+@dataclass(frozen=True)
+class _SomaStyle:
+    """Shared marker policy for a rendered cohort and any slice of it."""
+
+    outside: frozenset
+    settings: SomaDisplaySettings
+
+    def colors(self, color_map):
+        if not self.outside:
+            return color_map
+        return {**color_map, **dict.fromkeys(self.outside, self.settings.rgba)}
+
+    @property
+    def excluded(self):
+        return self.outside if self.settings.remove_outside_data else frozenset()
+
+    def apply(self, layer):
+        ids = layer.metadata["file_ids"]
+        if not ids:
+            return
+        outside = np.array([fid in self.outside for fid in ids])
+        symbols = np.where(outside, self.settings.symbol, "disc")
+        with layer.events.highlight.blocker():
+            if any(i >= len(ids) or outside[i] for i in layer.selected_data):
+                layer.selected_data = set()
+            if not np.array_equal(layer.symbol, symbols):
+                layer.symbol = symbols
+
+
 class SomaSliceProjector:
     """Projects soma/body points onto the current 2D slice.
 
@@ -542,6 +574,8 @@ class SomaSliceProjector:
         Callback connected to the projection layer highlight event so projected
         soma selection matches the existing soma-label selection behavior.
     """
+
+    _style: _SomaStyle | None = None
 
     def __init__(
         self,
@@ -674,6 +708,7 @@ class SomaSliceProjector:
 
     def clear(self) -> None:
         """Clear all soma data and remove the projection layer."""
+        self._style = None
         self._source_data.clear()
         self._all_coords = None
         self._all_colors = None
@@ -882,6 +917,11 @@ class SomaSliceProjector:
     ) -> None:
         """Update or create the projected soma points layer."""
         layer_name = "Soma Slice Projection"
+        if self._style is not None and self._style.excluded and file_ids:
+            excluded = self._style.excluded
+            keep = np.array([fid not in excluded for fid in file_ids])
+            points, colors = points[keep], colors[keep]
+            file_ids = [fid for fid in file_ids if fid not in excluded]
 
         # The previous projector or a user layer may have the same name.
         # Only update the layer this projector actually created.
@@ -910,12 +950,22 @@ class SomaSliceProjector:
                 self._projection_layer,
                 self._highlight_callback,
             )
+            if self._style is not None:
+                self._style.apply(self._projection_layer)
             return
 
         with self._projection_layer.events.blocker_all():
+            if self._projection_layer.metadata.get("file_ids") != file_ids:
+                self._projection_layer.selected_data = set()
             self._projection_layer.data = points
+            # Hidden layers skip napari's automatic reslice. VisPy still
+            # reads the indices when assigning colors to the shorter array.
+            if self._style is not None and not self._projection_layer.visible:
+                self._projection_layer.set_view_slice()
             self._projection_layer.face_color = face_color
             self._projection_layer.metadata = {"file_ids": file_ids}
+            if self._style is not None:
+                self._style.apply(self._projection_layer)
             self._projection_layer.visible = visible
             self._projection_layer.size = self._point_size
             self._projection_layer.border_color = _SOMA_PROJECTION_BORDER_COLOR

@@ -338,6 +338,176 @@ def test_ordinary_query_and_recall_do_not_replace_soma_geometry(owner, masks, qt
     assert labels.metadata["file_ids"] == [IDS[1]]
 
 
+def set_soma_options(
+    owner, monkeypatch, *, remove, symbol="square", color=None, cancel=False
+):
+    from qtpy.QtGui import QColor
+    from qtpy.QtWidgets import QColorDialog
+
+    from napari_neuron_navigator.widgets.startup_settings import StartupSettingsDialog
+
+    def edit(dialog):
+        dialog.remove_outside_data.setChecked(remove)
+        assert dialog.soma_symbol.isEnabled() == (not remove)
+        assert dialog.soma_color.isEnabled() == (not remove)
+        if not remove:
+            dialog.soma_symbol.setCurrentIndex(dialog.soma_symbol.findData(symbol))
+            if color:
+                monkeypatch.setattr(QColorDialog, "getColor", lambda *_: QColor(color))
+                dialog.soma_color.click()
+        if cancel:
+            dialog.reject()
+        else:
+            dialog._save()
+        return dialog.result()
+
+    monkeypatch.setattr(StartupSettingsDialog, "exec", edit)
+    owner._settings_btn.click()
+
+
+def assert_soma_display(
+    owner, members, outside=(), *, symbol="square", rgba=(1, 1, 1, 1)
+):
+    table = owner._neuron_table
+    for layer in (
+        owner.viewer.layers["Soma Labels"],
+        owner._soma_slice_projector.projection_layer,
+    ):
+        ids = layer.metadata["file_ids"]
+        assert len(ids) == len(set(ids))
+        assert len(layer.data) == len(ids)
+        assert set(ids) == set(members) | set(outside)
+        # The canvas uses these indices on color changes even while hidden.
+        assert all(i < len(layer.data) for i in layer._view_indices)
+        for i, fid in enumerate(ids):
+            if fid in members:
+                assert str(layer.symbol[i]) == "disc"
+                np.testing.assert_allclose(layer.face_color[i], table.get_color(fid))
+            elif fid in outside:
+                assert str(layer.symbol[i]) == symbol
+                np.testing.assert_allclose(layer.face_color[i], rgba)
+
+
+def test_recall_filters_added_somas_reversibly_by_membership(
+    owner, masks, qt_app, monkeypatch
+):
+    a, b, c = (run(owner, qt_app, masks[name]) for name in "ABC")
+    recall = owner._workflow.select_saved_set
+    table = owner._neuron_table
+    recall(a)
+    table.select_file_ids(a.members)
+    owner._render_selected_soma_only()
+    _wait(qt_app, lambda: owner._soma_slice_projector.projection_layer is not None)
+    labels = owner.viewer.layers["Soma Labels"]
+    table.select_file_ids([IDS[0]])
+    assert labels.shown.all()
+    assert labels.face_color[1, 3] == pytest.approx(0.1)
+    table.select_file_ids([])
+    owner.viewer.dims.ndisplay = 3
+    qt_app.processEvents()
+    recall(c)
+    assert_soma_display(owner, [])
+    owner.viewer.dims.ndisplay = 2
+    qt_app.processEvents()
+    recall(b)
+    assert_soma_display(owner, [IDS[2]])
+    assert {fid for fid, entry in table._entries.items() if entry.added_to_scene} == {
+        IDS[2]
+    }
+    recall(a)
+    assert_soma_display(owner, a.members)
+    recall(b)
+    head = owner._workflow.store.head
+    set_soma_options(owner, monkeypatch, remove=False, cancel=True)
+    assert_soma_display(owner, [IDS[2]])
+    set_soma_options(owner, monkeypatch, remove=False)
+    assert_soma_display(owner, [IDS[2]], IDS[:2])
+    set_soma_options(
+        owner, monkeypatch, remove=False, symbol="diamond", color="#336699"
+    )
+    assert_soma_display(
+        owner, [IDS[2]], IDS[:2], symbol="diamond", rgba=(0.2, 0.4, 0.6, 1)
+    )
+    assert owner._workflow.store.head == head
+    owner._show_slice_projection_cb.setChecked(False)
+    owner._show_slice_projection_cb.setChecked(True)
+    _wait(qt_app, lambda: owner._soma_slice_projector.projection_layer is not None)
+    assert_soma_display(
+        owner, [IDS[2]], IDS[:2], symbol="diamond", rgba=(0.2, 0.4, 0.6, 1)
+    )
+    set_soma_options(owner, monkeypatch, remove=True)
+    assert_soma_display(owner, [IDS[2]])
+    owner._clear_scene_layers("soma")
+    recall(a)
+    assert not owner._current_neuron_layers
+
+
+def test_comparison_accumulates_mask_somas_until_explicit_clear(
+    owner, masks, qt_app, monkeypatch
+):
+    table = owner._neuron_table
+    set_soma_options(owner, monkeypatch, remove=False)
+    a = run(owner, qt_app, masks["A"])
+    assert not owner._current_neuron_layers
+    owner._render_mode_combo.setCurrentText("Both")
+    table.select_file_ids(a.members)
+    owner._render_selected_neurons()
+    lines = owner.viewer.layers["Neuron Lines"]
+    points = owner.viewer.layers["Neuron Points"]
+    trace_colors = lines.edge_color.copy()
+    non_soma = np.array(points.metadata["point_types"]) != 1
+    point_colors = points.face_color[non_soma].copy()
+    for name, members, outside in (
+        ("B", IDS[2:5], IDS[:2]),
+        ("B", IDS[2:5], IDS[:2]),
+        ("C", IDS[5:7], IDS[:5]),
+        ("empty", (), IDS[:7]),
+        ("A", IDS[:3], IDS[3:7]),
+    ):
+        with patch.object(
+            owner._db, "get_soma_locations", wraps=owner._db.get_soma_locations
+        ) as locations:
+            run(owner, qt_app, masks[name])
+            if not members:
+                locations.assert_not_called()
+        assert_soma_display(owner, members, outside)
+        for i in np.flatnonzero(~non_soma):
+            fid = points.metadata["file_ids_per_point"][i]
+            if fid in outside:
+                assert points.face_color[i, 3] == 0
+                assert points.border_width[i] == 0
+        np.testing.assert_array_equal(lines.edge_color, trace_colors)
+        np.testing.assert_array_equal(points.face_color[non_soma], point_colors)
+    set_soma_options(owner, monkeypatch, remove=True)
+    assert_soma_display(owner, a.members)
+    owner._clear_scene_layers("soma")
+    set_soma_options(owner, monkeypatch, remove=False)
+    run(owner, qt_app, masks["C"])
+    assert "Soma Labels" not in owner.viewer.layers
+    assert lines in owner.viewer.layers
+
+
+def test_recall_restores_only_previously_added_somas_after_mask_replacement(
+    owner, masks, qt_app, monkeypatch
+):
+    a = run(owner, qt_app, masks["A"])
+    owner._neuron_table.select_file_ids(IDS[:2])
+    owner._render_selected_soma_only()
+    c = run(owner, qt_app, masks["C"])
+    assert_soma_display(owner, c.members)
+    owner._workflow.select_saved_set(a)
+    assert_soma_display(owner, IDS[:2])
+    run(owner, qt_app, masks["empty"])
+    assert "Soma Labels" not in owner.viewer.layers
+    owner._workflow.select_saved_set(c)
+    assert_soma_display(owner, c.members)
+    set_soma_options(owner, monkeypatch, remove=False)
+    assert_soma_display(owner, c.members, IDS[:2])
+    owner._clear_scene_layers("both")
+    owner._workflow.select_saved_set(a)
+    assert not owner._current_neuron_layers
+
+
 @pytest.mark.parametrize(
     "case", ["cancel", "failed", "removed", "changed", "prepare", "points"]
 )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -10,6 +11,13 @@ from tempfile import TemporaryFile
 ATLAS_OPTIONS = tuple(f"allen_mouse_{size}um" for size in (10, 25, 50, 100))
 MAX_PROJECTS = 1000
 MAX_MIB = 2**31 - 1
+SOMA_SYMBOLS = {
+    "square": "Square",
+    "diamond": "Diamond",
+    "triangle_up": "Triangle",
+    "star": "Star",
+    "disc": "Circle",
+}
 
 
 def _preferences():
@@ -36,6 +44,30 @@ def validate_neuron_parquet(path: str | Path):
 
 
 @dataclass(frozen=True)
+class SomaDisplaySettings:
+    """Appearance of previously added somas outside the current Data set."""
+
+    remove_outside_data: bool = True
+    symbol: str = "square"
+    color: str = "#ffffff"
+
+    def __post_init__(self):
+        if (
+            type(self.remove_outside_data) is not bool
+            or not isinstance(self.symbol, str)
+            or self.symbol not in SOMA_SYMBOLS
+            or not isinstance(self.color, str)
+            or not re.fullmatch(r"#[0-9a-fA-F]{6}", self.color)
+        ):
+            raise ValueError("Invalid soma display preferences.")
+
+    @property
+    def rgba(self) -> tuple[float, ...]:
+        red, green, blue = bytes.fromhex(self.color[1:])
+        return red / 255, green / 255, blue / 255, 1.0
+
+
+@dataclass(frozen=True)
 class StartupSettings:
     project_root: str = ""
     max_projects: int = 5
@@ -46,6 +78,7 @@ class StartupSettings:
     flatmap_cache: str = ""
     auto_start: bool = True
     color_query_results: bool = True
+    somas: SomaDisplaySettings = SomaDisplaySettings()
 
     def __post_init__(self):
         if (
@@ -79,7 +112,16 @@ class StartupSettings:
     def load(cls) -> StartupSettings:
         # A disconnected drive should not discard the other saved defaults.
         try:
-            return cls(**json.loads(_preferences().value("startup", "{}")))
+            preferences = _preferences()
+            defaults = SomaDisplaySettings()
+            somas = SomaDisplaySettings(
+                remove_outside_data=preferences.value(
+                    "somas/remove_outside_data", defaults.remove_outside_data, type=bool
+                ),
+                symbol=preferences.value("somas/symbol", defaults.symbol),
+                color=preferences.value("somas/color", defaults.color),
+            )
+            return cls(somas=somas, **json.loads(preferences.value("startup", "{}")))
         except (TypeError, ValueError) as exc:
             raise ValueError(
                 "Could not read startup settings. Open Settings to reset them."
@@ -118,7 +160,11 @@ class StartupSettings:
                     f"Choose a cache folder containing {REGION_CACHE_MANIFEST_FILENAME}."
                 )
         preferences = _preferences()
-        preferences.setValue("startup", json.dumps(asdict(self)))
+        # Older installations reject unknown keys in the startup JSON.
+        record = asdict(self)
+        for key, value in record.pop("somas").items():
+            preferences.setValue(f"somas/{key}", value)
+        preferences.setValue("startup", json.dumps(record))
         preferences.sync()
         if preferences.status() != preferences.NoError:
             raise OSError("Could not save startup settings.")
