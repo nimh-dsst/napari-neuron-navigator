@@ -16,6 +16,8 @@ from .neuron_provenance import (
     file_identity,
     json_value,
 )
+from .provenance_history import describe_step
+from .provenance_history import step_title as step_title  # noqa: PLC0414
 
 WORKERS = {
     "CompoundQueryWorker",
@@ -89,6 +91,24 @@ def decode_input(value, store):
     return value
 
 
+def materialize_candidates(request, path):
+    """Freeze whole-source Search in the same order for counting and scoring."""
+    from dataclasses import replace
+
+    from .db import NeuronDatabase
+
+    if request.candidate_file_ids is not None:
+        return request
+    with NeuronDatabase(path) as database:
+        identifiers = tuple(
+            str(row[0])
+            for row in database.conn.execute(
+                "SELECT DISTINCT CAST(file_id AS VARCHAR) FROM neurons WHERE file_id IS NOT NULL ORDER BY 1"
+            ).fetchall()
+        )
+    return replace(request, candidate_file_ids=identifiers)
+
+
 def worker_specification(worker, store):
     """Capture every resolved constructor input, including exact file_id order."""
     name = type(worker).__name__
@@ -96,18 +116,7 @@ def worker_specification(worker, store):
         raise ProvenanceError(f"This computation has no recipe adapter: {name}")
     whole_source = hasattr(worker, "_file_ids") and worker._file_ids is None
     if name == "SearchWorker" and worker._request.candidate_file_ids is None:
-        from dataclasses import replace
-
-        from .db import NeuronDatabase
-
-        with NeuronDatabase(worker._parquet_path) as database:
-            identifiers = tuple(
-                str(row[0])
-                for row in database.conn.execute(
-                    "SELECT DISTINCT CAST(file_id AS VARCHAR) FROM neurons WHERE file_id IS NOT NULL ORDER BY 1"
-                ).fetchall()
-            )
-        worker._request = replace(worker._request, candidate_file_ids=identifiers)
+        worker._request = materialize_candidates(worker._request, worker._parquet_path)
         whole_source = True
     if whole_source and ("Cluster" in name or "Correlation" in name):
         from .db import NeuronDatabase
@@ -348,40 +357,12 @@ class ReplayBackend:
         return actual
 
 
-def step_title(operation):
-    titles = {
-        "search.run": "Search for similar neurons",
-        "source.open": "Open source Parquet",
-        "region.atlas": "Query atlas regions",
-        "region.custom": "Query custom regions",
-        "region.worker": "Run regional query",
-        "data.query": "Apply Data query",
-        "clustering.run": "Run clustering",
-        "set.capture": "Save set revision",
-        "project.recall": "Recall saved set",
-        "project.return": "Return to working table",
-        "annotations.cluster_tags": "Convert clusters to tags",
-        "annotations.search": "Annotate Search results",
-    }
-    name = operation.get("parameters", {}).get("name")
-    return titles.get(
-        operation["kind"], operation["kind"].replace(".", " · ").replace("_", " ")
-    ) + (f": {name}" if name else "")
-
-
 def describe_recipe(store, binding=None):
     operations = store.history(binding["operation_id"] if binding else None)
-    lines = []
-    for operation in operations:
-        params = operation["parameters"]
-        source = store.data["sources"].get(operation["source_id"], {})
-        lines.append(
-            f"{step_title(operation)} · {operation['started_at']} · {operation['status']}\n"
-            f"  Source: {source.get('path', 'unknown')}\n"
-            f"  Neurons: {len(store.get_artifact(operation['state_ref']).get('entries', ()))}\n"
-            f"  Inputs: {json_value({key: value for key, value in params.items() if key != 'input_state'})}\n"
-        )
-    return "\n".join(lines) or "No completed project operations yet."
+    return (
+        "\n\n".join(describe_step(op, store.data) for op in operations)
+        or "No completed project operations yet."
+    )
 
 
 from .provenance_reconstruction import ReconstructionMixin

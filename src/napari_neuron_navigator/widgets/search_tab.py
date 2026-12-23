@@ -57,7 +57,7 @@ from ..flatmap_heatmap import (
     FLATMAP_Y_BINS_TOOLTIP,
     MAX_FLATMAP_Y_BINS,
 )
-from ..neuron_provenance import ProvenanceError, json_value
+from ..neuron_provenance import ProvenanceError
 from ..neuron_sets import require_set_name
 from ..provenance_workflow import (
     capture_project_worker,
@@ -1107,6 +1107,7 @@ class SearchTabWidget(QWidget):
             workflow = self.__dict__.get("_workflow")
             if workflow is not None:
                 workflow.require_project(source=True)
+                workflow.flush_inputs()
             name = (
                 workflow.validate_set_name(self.name_edit.text())
                 if workflow is not None
@@ -1119,18 +1120,8 @@ class SearchTabWidget(QWidget):
         self._pending_set_name = name
         if workflow is not None:
             try:
-                from uuid import uuid4
-
-                self._recipe_operation_id = workflow.begin(
-                    "search.run",
-                    {
-                        "name": "Voxel similarity search",
-                        "request": json_value(request),
-                        "metadata": {"scope": request.candidate_scope},
-                        "population": {"set_id": uuid4().hex, "name": name},
-                    },
-                )
-            except ProvenanceError as exc:
+                self._recipe_operation_id, request = workflow.begin_search(request, name)
+            except ValueError as exc:
                 self._status_label.setText(str(exc))
                 return
         from ..workers import SearchPreflightWorker
@@ -1233,7 +1224,10 @@ class SearchTabWidget(QWidget):
         if flow and saved:
             item = flow.saved_sets().get(saved["set_id"])
             parameters = flow.store.data["operations"][saved["revision"]]["parameters"]
-            if flow.snapshot().get("active_set") == parameters.get("input_active_set"):
+            if (
+                parameters.get("input_scope") != "selected_rows"
+                and flow.snapshot().get("active_set") == parameters.get("input_active_set")
+            ):
                 flow.select_saved_set(item)
 
         self._last_result = result

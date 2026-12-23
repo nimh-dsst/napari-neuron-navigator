@@ -21,7 +21,7 @@ from .provenance_transitions import (
     pin_self_reference,
     record_transition,
 )
-from .saved_populations import SavedPopulationWorkflow
+from .saved_populations import SavedPopulationWorkflow, set_binding
 
 
 def project_change(kind, parameters=None):
@@ -82,6 +82,14 @@ def project_result(method):
         if identity is None:
             if (self.__dict__.get("_regional_query_snapshot") or {}).get("cancelled"):
                 return method(self, *args, **kwargs)
+            return None
+        if (
+            workflow.store.data["operations"].get(identity, {}).get("status")
+            != "running"
+        ):
+            return None
+        sender = self.sender() if hasattr(self, "sender") else None
+        if getattr(sender, "_recipe_run_id", identity) != identity:
             return None
         snapshot = self.__dict__.get("_regional_query_snapshot") or {}
         stale = snapshot.get("cancelled") or snapshot.get("mask_changed")
@@ -149,22 +157,14 @@ def project_result(method):
 def capture_project_worker(widget, worker, *, name, metadata=None):
     workflow = widget.__dict__.get("_workflow")
     if workflow is not None:
-        if "Cluster" in type(worker).__name__ or "Correlation" in type(worker).__name__:
-            owner = widget.__dict__.get("_recipe_owner", widget)
-            prepare = getattr(owner, "_prepare_set_clustering", None)
-            if prepare:
-                prepare(widget, worker)
         identity = widget.__dict__.get("_recipe_operation_id")
         if identity and identity in workflow._pending:
-            from .provenance_replay import worker_specification
-
-            workflow.store.amend_request(
-                identity, {"worker": worker_specification(worker, workflow.store)}
-            )
+            workflow.bind_analysis_worker(identity, worker)
         else:
             widget._recipe_operation_id = workflow.capture_worker(
                 worker, name=name, metadata=metadata
             )
+        worker._recipe_run_id = widget._recipe_operation_id
 
 
 def fail_project_worker(widget, message):
@@ -227,6 +227,8 @@ class ProjectWorkflow(SavedPopulationWorkflow):
         notify=None,
         flush_inputs=None,
         active_set_reference=None,
+        name_selection=lambda: None,
+        selection_saved=lambda: None,
         query_color_preference: Callable[[], bool] = lambda: True,
     ):
         self.snapshot = snapshot
@@ -241,6 +243,8 @@ class ProjectWorkflow(SavedPopulationWorkflow):
         self._pending = {}
         self._recoverable = {}
         self._active_set_reference_provider = active_set_reference
+        self.name_selection = name_selection
+        self.selection_saved = selection_saved
         self.query_color_preference = query_color_preference
 
     def report_error(self, message):
@@ -360,8 +364,24 @@ class ProjectWorkflow(SavedPopulationWorkflow):
                 "Finish or cancel the running project operation first."
             )
         before = self.snapshot()
+        if kind.startswith("annotations.") or kind in {"data.query", "set.capture"}:
+            parent = self.active_set()
+            if parent and parent.recipe:
+                parameters = {**parameters, "input_set": set_binding(parent)}
         parameters = {**parameters, "input_state": self.store.put_artifact(before)}
-        identity = self.store.begin(kind, parameters)
+        parents = None
+        if kind == "search.run":
+            source = self.store.data["active_source"]
+            parents = [
+                p
+                for p in (
+                    (parameters.get("input_set") or {}).get("operation_id")
+                    or self.store.data["source_roots"].get(source),
+                    self.store.data.get("annotation_origins", {}).get(source),
+                )
+                if p
+            ]
+        identity = self.store.begin(kind, parameters, parents=parents)
         self._pending[identity] = {
             "project_id": self.store.project_id,
             "source_id": self.store.data["active_source"],
@@ -409,10 +429,11 @@ class ProjectWorkflow(SavedPopulationWorkflow):
         state = self.snapshot()
         changes = annotation_delta(before, state)
         # Keep unchanged annotations for neurons outside the current Data cohort.
-        annotations = AnnotationStore(self.store)
-        annotation_ref = annotations.update(
-            self.annotation_ref, state.get("entries", ())
-        )
+        annotation_ref = self.annotation_ref
+        if changes:
+            annotation_ref = AnnotationStore(self.store).update(
+                self.annotation_ref, state.get("entries", ())
+            )
         state["provenance"] = {
             "version": 1,
             "project_id": self.store.project_id,
@@ -609,90 +630,90 @@ class ProjectWorkflow(SavedPopulationWorkflow):
                     self.restore(state)
             return item
 
+    def begin_search(self, request, name):
+        from uuid import uuid4
+
+        from .provenance_replay import materialize_candidates
+
+        name = self.validate_set_name(name)
+        binding = self.capture_analysis_input(
+            request.candidate_scope, request.candidate_file_ids, output_name=name
+        )
+        if binding["input_scope"] == "whole_source":
+            source = self.store.data["active_source"]
+            request = materialize_candidates(
+                request, self.store.data["sources"][source]["path"]
+            )
+            binding["included_file_ids"] = list(request.candidate_file_ids)
+        identity = self.begin(
+            "search.run",
+            {
+                "name": name,
+                "request": json_value(request),
+                "metadata": {"scope": request.candidate_scope},
+                "input_active_set": self.snapshot().get("active_set"),
+                "population": {"set_id": uuid4().hex, "name": name},
+                **binding,
+            },
+        )
+        return identity, request
+
+    def bind_analysis_worker(self, identity, worker):
+        from .provenance_replay import worker_specification
+
+        params = self.store.data["operations"][identity]["parameters"]
+        if type(worker).__name__ == "SearchWorker":
+            actual = worker._request.candidate_file_ids
+            if (
+                list(worker._request.reference_file_ids)
+                != params["request"]["reference_file_ids"]
+            ):
+                raise ProvenanceError("Search references changed after preflight.")
+        else:
+            actual = worker_member_ids(worker)
+        expected = params.get("included_file_ids")
+        if expected is not None and (
+            actual is None or list(map(str, actual)) != expected
+        ):
+            raise ProvenanceError("The analysis input changed after preflight.")
+        spec = worker_specification(worker, self.store)
+        if params.get("input_scope") == "whole_source":
+            spec["input_scope"] = "whole_source"
+        self.store.amend_request(identity, {"worker": spec})
+
     def capture_worker(self, worker, *, name, metadata=None):
+        """Direct launches use the same bindings as the two-stage UI paths."""
         from .provenance_replay import worker_specification
 
         self.require_project(source=True)
-        if type(worker).__name__ == "SearchWorker":
+        worker_class = type(worker).__name__
+        if worker_class == "SearchWorker":
             name = self.validate_set_name(name)
-        is_clustering = (
-            "Cluster" in type(worker).__name__ or "Correlation" in type(worker).__name__
-        )
-        input_set, included = None, None
-        if is_clustering:
-            parent = self.active_set()
-            if parent is None:
-                raise ProvenanceError(
-                    "Select a saved set before clustering. Query all source neurons explicitly when needed."
-                )
-            included = worker_member_ids(worker)
-            if included is None:
-                included = list(parent.members)
-                bind_worker_members(worker, included)
-            if not set(map(str, included)) <= set(parent.members):
-                raise ProvenanceError(
-                    "Clustering inputs include neurons outside the selected saved set."
-                )
-            input_set = {
-                "set_id": parent.set_id,
-                "revision": parent.recipe["operation_id"],
-                **parent.recipe,
-            }
-        spec = worker_specification(worker, self.store)
-        kind = (
-            "search.run"
-            if type(worker).__name__ == "SearchWorker"
-            else (
-                "clustering.run"
-                if "Cluster" in type(worker).__name__
-                or "Correlation" in type(worker).__name__
-                else "region.worker"
+            identity, worker._request = self.begin_search(worker._request, name)
+        elif "Cluster" in worker_class or "Correlation" in worker_class:
+            scope = getattr(getattr(worker, "settings", None), "scope", None)
+            scope = scope or (metadata or {}).get("scope", "table")
+            binding = self.capture_analysis_input(scope, worker_member_ids(worker))
+            if worker_member_ids(worker) is None:
+                bind_worker_members(worker, binding["included_file_ids"])
+            identity = self.begin(
+                "clustering.run", {"name": name, "metadata": metadata or {}, **binding}
             )
-        )
-        if kind == "search.run":
-            from uuid import uuid4
-
-            state = self.snapshot()
-            return self.store.begin(
-                kind,
+        else:
+            return self.begin(
+                "region.worker",
                 {
                     "name": name,
-                    "worker": spec,
+                    "worker": worker_specification(worker, self.store),
                     "metadata": metadata or {},
-                    "input_active_set": state.get("active_set"),
-                    "population": {
-                        "set_id": uuid4().hex,
-                        "name": name,
-                    },
                 },
-                parents=list(
-                    dict.fromkeys(
-                        p
-                        for p in [
-                            self.store.data.get("source_roots", {}).get(
-                                self.store.data["active_source"]
-                            ),
-                            (state.get("active_set") or {}).get("revision"),
-                            self.store.data.get("annotation_origins", {}).get(
-                                self.store.data["active_source"]
-                            ),
-                        ]
-                        if p
-                    )
-                ),
             )
-        return self.begin(
-            kind,
-            {
-                "name": name,
-                "worker": spec,
-                "metadata": metadata or {},
-                "input_set": input_set,
-                "included_file_ids": list(map(str, included))
-                if included is not None
-                else None,
-            },
-        )
+        try:
+            self.bind_analysis_worker(identity, worker)
+        except Exception as exc:
+            self.fail(identity, str(exc))
+            raise
+        return identity
 
     def combine_cohorts(self, bindings, mode="union"):
         """Combine recorded cohorts with explicit, source-scoped parent edges."""

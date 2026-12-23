@@ -33,7 +33,6 @@ from ..analysis.regional_clustering import (
     save_regional_cluster_result,
     save_regional_neuron_group,
 )
-from ..neuron_provenance import ProvenanceError
 from ..provenance_workflow import (
     capture_project_worker,
     fail_project_worker,
@@ -340,6 +339,9 @@ class RegionalClusteringWidget(QWidget):
         from ..workers import RegionalClusteringWorker
 
         try:
+            owner = self.__dict__.get("_recipe_owner")
+            if owner is not None:
+                owner._workflow.flush_inputs()
             settings = self._settings()
             if self._sidecar_path is not None and not self._sidecar_path.is_file():
                 raise ValueError(
@@ -348,6 +350,15 @@ class RegionalClusteringWidget(QWidget):
             if not settings.file_ids:
                 raise ValueError(
                     "Choose a nonempty current-table or selected-row cohort."
+                )
+            if owner is not None:
+                from dataclasses import replace
+
+                settings = replace(
+                    settings,
+                    file_ids=owner._prepare_set_clustering(
+                        settings.scope, settings.file_ids
+                    ),
                 )
         except ValueError as exc:
             self.status.setText(str(exc))
@@ -359,12 +370,6 @@ class RegionalClusteringWidget(QWidget):
             else None
         )
         self._generation += 1
-        self.result = self.assignment_id = None
-        self.cluster_combo.clear()
-        self.figure.clear()
-        self._heat_axis = None
-        self.overlay_counts.setVisible(False)
-        self.canvas.draw_idle()
         worker = RegionalClusteringWorker(
             self._generation,
             self._source_path,
@@ -374,10 +379,16 @@ class RegionalClusteringWidget(QWidget):
         )
         try:
             capture_project_worker(self, worker, name=run_name)
-        except (OSError, ProvenanceError) as exc:
+        except (OSError, ValueError) as exc:
             self._release_run_name()
             self.status.setText(str(exc))
             return
+        self.result = self.assignment_id = None
+        self.cluster_combo.clear()
+        self.figure.clear()
+        self._heat_axis = None
+        self.overlay_counts.setVisible(False)
+        self.canvas.draw_idle()
         thread = QThread()
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -461,6 +472,8 @@ class RegionalClusteringWidget(QWidget):
         self.draw()
 
     def _error(self, generation, message):
+        if generation != self._generation:
+            return
         fail_project_worker(self, message)
         if not self._closing and generation == self._generation:
             self._release_run_name()

@@ -1624,7 +1624,7 @@ class NeuronTableWidget(QWidget):
             )
             self.flush_query_edits()
             request = workflow.capture_query_request(
-                self.query(), selected_set=True, name=name
+                self.query(), selected_set=True, name=name, bindings={"origin": "data_filter"}
             )
             members = tuple(
                 sorted(QueryEvaluator(self.query_context()).evaluate(self.query()))

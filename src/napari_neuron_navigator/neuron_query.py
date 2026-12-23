@@ -442,6 +442,8 @@ class NeuronQuery:
                     for value in values
                 ]
             if node.field == "files":
+                if node.description == "Selected rows":
+                    return f"Selected rows ({len(node.values):,} neurons)"
                 detail = f"{len(node.values):,} neurons"
             else:
                 detail = ", ".join(values)

@@ -44,6 +44,8 @@ def render_set_lineage(
         deleted = node.details.get("deleted", False)
         if deleted:
             label += "\n[deleted]"
+        elif node.details.get("historical"):
+            label += "\n[historical revision]"
         if node.count is not None:
             label += f"\n{node.count:,} neurons"
         network.add_node(

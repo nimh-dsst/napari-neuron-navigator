@@ -258,7 +258,9 @@ class SetVisualizerWidget(QWidget):
             self.bridge.allowed = {
                 (n.details["set_id"], n.details["revision"])
                 for n in graph.nodes
-                if n.kind == "set" and not n.details.get("deleted")
+                if n.kind == "set"
+                and not n.details.get("deleted")
+                and not n.details.get("historical")
             }
             # Install the snapshot before navigation so the new document can
             # restore selection and visibility before declaring itself ready.

@@ -2216,6 +2216,7 @@ class AnalysisTabWidget(QWidget):
                 workflow.require_project(source=True)
                 if workflow._pending:
                     raise ProvenanceError("Finish the running project operation first.")
+                workflow.flush_inputs()
             except ProvenanceError as exc:
                 self._progress_label.setText(str(exc))
                 return
@@ -2305,6 +2306,16 @@ class AnalysisTabWidget(QWidget):
         except ValueError as error:
             self._progress_label.setText(str(error))
             return
+        if workflow is not None:
+            try:
+                owner = self.__dict__.get("_recipe_owner")
+                if owner is not None:
+                    base_file_ids = owner._prepare_set_clustering(scope, base_file_ids)
+                binding = workflow.capture_analysis_input(scope, base_file_ids)
+                base_file_ids = binding["included_file_ids"]
+            except ValueError as exc:
+                self._progress_label.setText(str(exc))
+                return
         reservation = store.reserve_run_name(run_name) if store is not None else None
         request = _ClusteringRequest(
             run_name=run_name,
@@ -2349,7 +2360,8 @@ class AnalysisTabWidget(QWidget):
         try:
             if workflow is not None:
                 self._recipe_operation_id = workflow.begin(
-                    "clustering.run", {"name": run_name, "request": json_value(request)}
+                    "clustering.run",
+                    {"name": run_name, "request": json_value(request), **binding},
                 )
             self._start_clustering_preflight(request)
         except ProvenanceError as exc:
