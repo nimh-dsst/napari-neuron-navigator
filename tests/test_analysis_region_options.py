@@ -796,17 +796,17 @@ def test_analysis_region_sections_are_collapsed_by_default():
     expanded = [section.expanded for section in _DummyCollapsibleSection.instances]
 
     assert titles == [
+        "Progress",
         "Clustering",
         "Region Filters",
         "Voxel Node Filters",
         "Voxel Overlap Heatmaps",
         "Node Count Heatmap",
         "Select Heatmap Region",
-        "Progress",
         "Clustermap",
         "Export Results",
     ]
-    assert expanded == [True, False, False, True, True, False, True, False, False]
+    assert expanded == [True, True, False, False, True, True, False, False, False]
 
 
 def test_analysis_tab_wraps_content_in_scroll_area():
@@ -2739,9 +2739,7 @@ def test_on_heatmap_finished_adds_stable_analysis_contrast_limits():
         _restore_modules(previous)
 
     layer = widget._heatmap_layer
-    assert layer.name == (
-        "Cluster 1 CH (Basal dendrite + Apical dendrite, 100 μm soma radius) Heatmap"
-    )
+    assert layer.name == "Run A 1"
     assert layer.contrast_limits == (0.0, 7.0)
     assert layer.contrast_limits_range == (0.0, 7.0)
     assert layer.scale == [1.0, 3.0, 1.0]
@@ -2810,8 +2808,8 @@ def test_all_cluster_heatmap_requests_excludes_all_neurons_entry():
     assert all(request.depth_axis == 2 for request in requests)
 
 
-def test_run_all_cluster_heatmaps_preserves_existing_layers():
-    """The bulk action should request collision-free layer creation."""
+def test_run_all_cluster_heatmaps_starts_one_batch():
+    """The bulk action should pass all requests to one sequential queue."""
     AnalysisTabWidget = _import_analysis_tab_module().AnalysisTabWidget
     widget = AnalysisTabWidget.__new__(AnalysisTabWidget)
     widget._db = object()
@@ -2819,21 +2817,11 @@ def test_run_all_cluster_heatmaps_preserves_existing_layers():
     widget._worker_thread = None
     requests = [object(), object()]
     widget._all_cluster_heatmap_requests = lambda: requests
-    calls: list[tuple[list[object], bool, bool]] = []
-
-    def start_requests(
-        queued_requests,
-        *,
-        batch_mode,
-        preserve_existing_layers=False,
-    ) -> None:
-        calls.append((queued_requests, batch_mode, preserve_existing_layers))
-
-    widget._start_heatmap_requests = start_requests
+    widget._start_heatmap_requests = MagicMock()
 
     widget._run_all_cluster_heatmaps()
 
-    assert calls == [(requests, True, True)]
+    widget._start_heatmap_requests.assert_called_once_with(requests, batch_mode=True)
 
 
 def test_preserved_cluster_heatmaps_receive_iterator_suffixes():
@@ -2844,7 +2832,6 @@ def test_preserved_cluster_heatmaps_receive_iterator_suffixes():
     widget._viewer = _DummyViewer()
     widget._atlas = types.SimpleNamespace(atlas_name="fake_atlas")
     widget._cluster_label_colors = {1: [0.1, 0.2, 0.3, 1.0]}
-    widget._preserve_existing_heatmap_layers = True
     request = module._HeatmapRequest(
         selected_region_id=10,
         selected_region_acronym="CH",
@@ -2855,6 +2842,7 @@ def test_preserved_cluster_heatmaps_receive_iterator_suffixes():
         soma_radius_um=None,
         depth_bin_factor=1,
         depth_axis=0,
+        assignment_name="Run A",
     )
     volumes = [np.full((2, 2, 2), value, dtype=np.float32) for value in (1.0, 2.0, 3.0)]
 
@@ -2867,9 +2855,9 @@ def test_preserved_cluster_heatmaps_receive_iterator_suffixes():
         _restore_modules(previous)
 
     assert [layer.name for layer in widget._viewer.layers] == [
-        "Cluster 1 CH Heatmap",
-        "Cluster 1 CH Heatmap (2)",
-        "Cluster 1 CH Heatmap (3)",
+        "Run A 1",
+        "Run A 1 (2)",
+        "Run A 1 (3)",
     ]
     assert layers == widget._viewer.layers
     assert [float(layer.data[0, 0, 0]) for layer in layers] == [1.0, 2.0, 3.0]
@@ -2880,6 +2868,7 @@ def test_bulk_heatmap_queue_advances_and_summarizes_completion():
     module = _import_analysis_tab_module()
     AnalysisTabWidget = module.AnalysisTabWidget
     request1 = module._HeatmapRequest(
+        assignment_name="Run A",
         selected_region_id=10,
         selected_region_acronym="CH",
         region_ids=(10,),
@@ -2891,6 +2880,7 @@ def test_bulk_heatmap_queue_advances_and_summarizes_completion():
         depth_axis=1,
     )
     request2 = module._HeatmapRequest(
+        assignment_name="Run A",
         selected_region_id=10,
         selected_region_acronym="CH",
         region_ids=(10,),
@@ -2941,13 +2931,17 @@ def test_bulk_heatmap_queue_advances_and_summarizes_completion():
 
     assert started == ["next"]
     assert [layer.name for layer in widget._viewer.layers] == [
-        "Cluster 1 CH Heatmap",
-        "Cluster 2 CH Heatmap",
+        "Run A 1",
+        "Run A 2",
     ]
     assert widget._viewer.layers[0].metadata["heatmap_cluster"] == 1
     assert widget._viewer.layers[1].metadata["heatmap_cluster"] == 2
     assert widget._progress_label.text() == "Added 2 cluster heatmaps to scene"
-    assert widget._last_heatmap_requests == [request1, request2]
+    for request, previous, layer in zip(
+        widget._last_heatmap_requests, (request1, request2), widget._viewer.layers
+    ):
+        assert request.rebuild_source_id == layer.metadata["comparison_source_id"]
+        assert module.replace(request, rebuild_source_id=None) == previous
 
 
 def test_dims_order_rebuilds_tracked_heatmap_request_set():

@@ -488,10 +488,11 @@ geometry without discarding either selector's retained checks.
 
 ### 4. Generate blurred heatmaps (Tools tab)
 
-1. Select one or more eligible heatmap layers
-2. Choose `Separate layers` or `Merged layer`
+1. Select one or more eligible heatmaps in `Heatmap Sources`
+2. In `Blur Generation`, choose `Separate heatmaps` to blur each input or
+   `Merged heatmap` to sum the inputs before blurring
 3. Set Gaussian sigma in atlas voxels
-4. Click `Create Blurred Layer`
+4. Click `Create Blurred Heatmap`
 5. To isolate heatmaps after they already exist, use `Region Isolation`: choose
    `Separate layers` or `Merged layer`, select one or more atlas regions, choose
    whether child regions are included, and click `Create Isolated Heatmap`
@@ -548,19 +549,22 @@ Buttons:
 - `Add Soma Only`: add currently selected neurons to the scene as soma-only, reusing the shared soma layers without full trace geometry.
 - `Remove Selected`: remove only currently selected neurons from the scene.
 - `Clear All`: remove all neuron layers.
-- `Add Heatmap`: open a menu for creating native-grid node-count heatmaps from
-  the currently selected table neurons.
-  - `Single Heatmap`: create one `hot` heatmap containing all selected neurons.
-  - `Individual Heatmaps`: create one Greek-named heatmap per selected neuron,
-    colored to match that neuron. If two or more selected neurons initially
-    have the same RGB color, they are first assigned distinct colors from the
-    shared neuron palette; other table neurons are not recolored. Each individual layer initially
-    displays a contrast range from zero to 20% of its maximum node count so
-    lower-density structure remains visible; this can still be adjusted in
-    napari's layer controls.
-  - Individual heatmaps are built sequentially. If their estimated float32
+- `Add Heatmap` offers three ways to count nodes.
+  - `Single Heatmap` creates one native-grid `hot` heatmap for all selected rows.
+  - `Individual Heatmaps` creates one Greek-named native-grid heatmap per
+    selected neuron, colored to match that neuron. If all selected neurons
+    share one RGB color and at least two are selected, they receive distinct
+    colors from the shared palette. Other table neurons keep their colors.
+    Each heatmap initially displays a contrast range from zero to 20% of
+    its maximum node count to show lower-density structures. You can adjust
+    this range in napari's layer controls.
+    Individual heatmaps are built sequentially. If their estimated float32
     image data exceeds 1 GiB, a confirmation defaults to `Cancel` before any
     colors or layers change.
+  - `All Cluster Heatmaps` uses the active `Cluster assignment` and the
+    filters in **Analysis → Node Count Heatmap**. It includes all assigned
+    clusters, even with no rows selected or only part of the cohort in the
+    table. Check **Analysis → Progress** for the current cluster and status.
 - `Remove Selected From Table`: remove currently selected neuron rows from the table while keeping rendered scene layers.
 - `Remove Unselected from Table`: keep selected table rows and remove all other table rows, including rows hidden by active filters.
 - `Clear Table`: clear the table while keeping rendered scene layers.
@@ -746,8 +750,21 @@ Controls:
 
 Run:
 
-1. Click `Build Heatmap Volume`
-2. A heatmap image layer is added (cluster-specific or full population)
+1. Choose a cluster in `Cluster filter` and click `Build Heatmap Volume` for
+   one cluster. Choose `All neurons` for a population heatmap.
+2. To create one heatmap per cluster, click `Add All Cluster Heatmaps` or
+   **Data → Add Heatmap → All Cluster Heatmaps**. Both actions use the active
+   assignment, including a saved assignment reopened without its clustering
+   matrices. The batch skips `All neurons` and unassigned neurons.
+3. Watch `Progress` at the top of Analysis while scrolling through the controls.
+   The batch keeps the membership, name, colors and filters it started with
+   if you change assignments or settings during the run.
+
+Cluster heatmaps use the assignment name and cluster number, such as
+`Soma comparison 1`. Creating another heatmap with that name preserves the
+first and adds `Soma comparison 1 (2)`. The region, node types, soma radius
+and depth settings remain in the heatmap metadata. Renaming a layer does
+not change its assignment or comparison identity.
 
 ## SWC to Parquet conversion (inside plugin)
 
