@@ -1,9 +1,10 @@
-"""Expandable anatomical cohort report in the Regions tab."""
+"""Anatomical cohort report in Analysis → Regional Analysis."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -14,20 +15,23 @@ from qtpy.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from ..analysis.arbor_report import ArborSnapshot
+from ..analysis.neuron_segments import stream_segments
 from ..analysis.region_profile import (
     RegionalProfileAtlas,
     default_region_profile_path,
-    register_region_profile,
 )
 from ..analysis.region_report import (
     COMBINED_LATERALITY,
@@ -36,10 +40,12 @@ from ..analysis.region_report import (
     RegionReport,
     RegionReportMeasurements,
     RegionReportSelection,
-    aggregate_region_report,
 )
+from ..analysis.region_report_export import publish_export, stage_export
+from ..analysis.report_details import build_report
 from .collapsible_section import CollapsibleSection
 from .region_filter_editor import RegionFilterEditorWidget
+from .report_table import ReportTable
 
 # A closing dock must not destroy a still-running QThread. Workers own only
 # snapshots and finish after cancellation; this keeps their threads alive then.
@@ -51,6 +57,7 @@ class RegionalReportWorker(QObject):
     """Validate and summarize a sidecar on a worker-owned DuckDB connection."""
 
     ready = Signal(int, object)
+    partial = Signal(int, object)
     error = Signal(int, str)
     done = Signal()
 
@@ -95,23 +102,22 @@ class RegionalReportWorker(QObject):
                 if isinstance(self.atlas, RegionalProfileAtlas)
                 else RegionalProfileAtlas.from_atlas(self.atlas)
             )
-            register_region_profile(
+            result = build_report(
                 connection,
+                self.source_path,
                 self.sidecar_path,
-                source_path=self.source_path,
-                atlas=atlas,
-            )
-            if self._cancelled.is_set():
-                return
-            result = aggregate_region_report(
-                connection,
-                structures=atlas.structures,
-                file_ids=self.file_ids,
-                split_laterality=self.split,
-                excluded_region_ids=self.exclusions,
+                atlas,
+                self.file_ids,
+                self.split,
+                self.exclusions,
+                self._cancelled.is_set,
             )
             if not self._cancelled.is_set():
-                self.ready.emit(self.generation, result)
+                if result.details and result.details.unavailable:
+                    self.error.emit(self.generation, result.details.unavailable)
+                    self.partial.emit(self.generation, result)
+                else:
+                    self.ready.emit(self.generation, result)
         except Exception as exc:
             if not self._cancelled.is_set():
                 logger.exception("Regional cohort report failed")
@@ -119,6 +125,52 @@ class RegionalReportWorker(QObject):
         finally:
             self._connection = None
             connection.close()
+            self.done.emit()
+
+
+class _DetailJob(QObject):
+    """Interruptible, independent reads for one linked breakdown or an export."""
+
+    ready = Signal(int, object)
+    error = Signal(int, str)
+    done = Signal()
+
+    def __init__(self, serial, operation):
+        super().__init__()
+        self.serial = serial
+        self.operation = operation
+        self.cancelled = Event()
+        self.connection = None
+        self.staged = None
+
+    def cancel(self):
+        self.cancelled.set()
+        if self.staged is not None:
+            self.staged.unlink(missing_ok=True)
+        if self.connection is not None:
+            try:
+                self.connection.interrupt()
+            except duckdb.Error:
+                pass
+
+    def run(self):
+        try:
+            with duckdb.connect() as connection:
+                self.connection = connection
+                if not self.cancelled.is_set():
+                    value = self.operation(connection, self.cancelled.is_set)
+                    if isinstance(value, Path):
+                        self.staged = value
+                        if self.cancelled.is_set():
+                            value.unlink(missing_ok=True)
+                            return
+                    self.ready.emit(self.serial, value)
+        except Exception as exc:
+            if not self.cancelled.is_set():
+                logger.exception("Report operation failed")
+                self.error.emit(self.serial, str(exc))
+        finally:
+            self.connection = None
             self.done.emit()
 
 
@@ -143,6 +195,7 @@ class _ReportItem(QTreeWidgetItem):
 class RegionReportWidget(QWidget):
     """Show direct regions expanded and unique-neuron aggregates collapsed."""
 
+    arbor_snapshot_changed = Signal(object)
     build_profile_requested = Signal()
     tag_neurons_requested = Signal(object)
 
@@ -163,6 +216,12 @@ class RegionReportWidget(QWidget):
         self._request_key = None
         self._report: RegionReport | None = None
         self._closing = False
+        self._arbor_revision = 0
+        self.arbor_snapshot = None
+        self._arbor_result = None
+        self._job = None
+        self._job_serial = 0
+        self._job_destination = None
         self._populating = False
         self._collapsed_groups: set[tuple[int, str]] = set()
         self._timer = QTimer(self)
@@ -194,6 +253,12 @@ class RegionReportWidget(QWidget):
         self.build_button.clicked.connect(self.build_profile_requested.emit)
         actions.addWidget(self.build_button)
         content.addLayout(actions)
+        self.views = QTabWidget()
+        content.addWidget(self.views)
+        summary = QWidget()
+        self.views.addTab(summary, "Region Summary")
+        summary_layout = QVBoxLayout(summary)
+        summary_layout.setContentsMargins(0, 0, 0, 0)
         grouping = QHBoxLayout()
         grouping.addWidget(QLabel("Anatomical grouping:"))
         expand = QPushButton("Expand All")
@@ -202,14 +267,14 @@ class RegionReportWidget(QWidget):
         collapse = QPushButton("Collapse All")
         collapse.clicked.connect(self._collapse_all)
         grouping.addWidget(collapse)
-        content.addLayout(grouping)
+        summary_layout.addLayout(grouping)
         note = QLabel(
             "Expand to show direct-region contributions; collapse a branch to "
             "aggregate its descendants. Each neuron is counted once per group. "
-            "Percentages and means use the entire selected cohort."
+            "Percentages and the cohort mean use all cohort neurons. The contributor mean uses neurons present. See Somas for anatomical membership across sides."
         )
         note.setWordWrap(True)
-        content.addWidget(note)
+        summary_layout.addWidget(note)
         self.tree = QTreeWidget()
         self.tree.setMinimumHeight(340)
         # Qt's native alternate-row palette can stay white under napari's
@@ -222,7 +287,7 @@ class RegionReportWidget(QWidget):
         self.tree.itemExpanded.connect(self._expanded)
         self.tree.itemCollapsed.connect(self._collapsed)
         self.tree.itemSelectionChanged.connect(self._update_tag_selection)
-        content.addWidget(self.tree)
+        summary_layout.addWidget(self.tree)
         self.tag_button = QPushButton("Tag Neurons in Data")
         self.tag_button.setToolTip(
             "Append region tags to matching cohort neurons in Data. "
@@ -230,12 +295,53 @@ class RegionReportWidget(QWidget):
         )
         self.tag_button.setEnabled(False)
         self.tag_button.clicked.connect(self._tag_neurons_in_data)
-        content.addWidget(self.tag_button)
+        summary_layout.addWidget(self.tag_button)
         self.tag_status = QLabel(
             "Select one or more report rows to tag matching neurons in Data."
         )
         self.tag_status.setWordWrap(True)
-        content.addWidget(self.tag_status)
+        summary_layout.addWidget(self.tag_status)
+        soma_page = QWidget()
+        soma_layout = QVBoxLayout(soma_page)
+        soma_layout.addWidget(QLabel("Soma location (µm) and size (raw SWC units)"))
+        self.somas = ReportTable()
+        soma_layout.addWidget(self.somas)
+        soma_layout.addWidget(
+            QLabel("Soma membership across sides, before process exclusions")
+        )
+        self.soma_regions = ReportTable()
+        soma_layout.addWidget(self.soma_regions)
+        self.views.addTab(soma_page, "Somas")
+        regions_page = QWidget()
+        regions_layout = QVBoxLayout(regions_page)
+        self.regions = ReportTable()
+        regions_layout.addWidget(
+            QLabel("Direct regional totals and whole-neuron comparisons")
+        )
+        regions_layout.addWidget(self.regions)
+        self.segments_button = QPushButton("Show Connected Segments for Selected Total")
+        self.segments_button.setEnabled(False)
+        self.segments_button.clicked.connect(self._show_segments)
+        regions_layout.addWidget(self.segments_button)
+        self.segments = ReportTable()
+        regions_layout.addWidget(self.segments)
+        self.regions.row_changed.connect(self._region_changed)
+        self.views.addTab(regions_page, "Neuron Regions")
+        self.whole = ReportTable()
+        self.views.addTab(self.whole, "Whole Neurons")
+        export_actions = QHBoxLayout()
+        self.export_button = QPushButton("Export Report…")
+        self.export_button.clicked.connect(self._choose_export)
+        self.export_button.setEnabled(False)
+        export_actions.addWidget(self.export_button)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self._cancel_job)
+        self.cancel_button.setEnabled(False)
+        export_actions.addWidget(self.cancel_button)
+        content.addLayout(export_actions)
+        self.job_status = QLabel()
+        self.job_status.setWordWrap(True)
+        content.addWidget(self.job_status)
         self.exclusion_section = CollapsibleSection("Exclude Regions", expanded=False)
         self.exclusion_editor = RegionFilterEditorWidget(
             anatomical_exclusions_only=True
@@ -313,12 +419,24 @@ class RegionReportWidget(QWidget):
             ids,
             self.split_laterality.isChecked(),
             self.exclusion_editor.excluded_region_ids(),
+            scope,
         )
         if key == self._request_key:
             return
         self._request_key = key
         self._generation += 1
         self._report = None
+        self._cancel_job()
+        self.job_status.clear()
+        self.export_button.setEnabled(False)
+        for table in (
+            self.somas,
+            self.soma_regions,
+            self.regions,
+            self.whole,
+            self.segments,
+        ):
+            table.set_data(None)
         if self._worker is not None:
             self._worker.cancel()
         self.tree.clear()
@@ -343,11 +461,11 @@ class RegionReportWidget(QWidget):
     def _start_report(self) -> None:
         if self._closing or self._worker is not None or self._request_key is None:
             return
-        source, _atlas_id, ids, split, exclusions = self._request_key
+        source, _atlas_id, ids, split, exclusions, _scope = self._request_key
         if source is None or self._atlas is None or not ids:
             return
         sidecar = self._sidecar_path or default_region_profile_path(source)
-        if not sidecar.is_file():
+        if not sidecar.is_file() and not Path(source).is_file():
             self._report_error(
                 self._generation,
                 "No regional profile is available. Click Build Regional Profile first.",
@@ -366,6 +484,7 @@ class RegionReportWidget(QWidget):
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.ready.connect(self._accept_report)
+        worker.partial.connect(self._accept_report)
         worker.error.connect(self._report_error)
         worker.done.connect(worker.deleteLater)
         worker.done.connect(thread.quit)
@@ -396,6 +515,19 @@ class RegionReportWidget(QWidget):
             return
         self._displayed_generation = generation
         self._report = report
+        details = report.details
+        if details is not None:
+            self.somas.set_data(details.somas)
+            self.soma_regions.set_data(details.soma_regions)
+            self.regions.set_data(details.regions, details.unavailable)
+            self.whole.set_data(details.whole, details.unavailable)
+            self.export_button.setEnabled(True)
+            if details.unavailable:
+                self.status.setText(
+                    f"Cohort: {report.cohort_count:,} neurons. Somas available. Regional measurements unavailable: {details.unavailable}"
+                )
+                self._update_tag_selection()
+                return
         # Reuse the clustering picker, including an explicit unmapped bucket.
         structures = dict(self._atlas.structures)
         structures[0] = {
@@ -480,6 +612,10 @@ class RegionReportWidget(QWidget):
         item.group_key = None
         item.report_selection = selection
         item.split = split
+        if selection is not None:
+            column = len(REPORT_COLUMNS) - 1 + int(split)
+            item.setText(column, str(selection.region_id))
+            item.setData(column, Qt.UserRole, selection.region_id)
         if split:
             item.setText(1, metrics.laterality.capitalize())
         self._update_group_cells(item)
@@ -527,6 +663,7 @@ class RegionReportWidget(QWidget):
         if self._populating:
             return
         matches = self._selected_matches()
+        self._update_arbor_snapshot(tuple(m.selection for m in matches))
         file_ids = {file_id for match in matches for file_id in match.file_ids}
         self.tag_button.setEnabled(bool(file_ids))
         self.tag_status.setText(
@@ -572,6 +709,191 @@ class RegionReportWidget(QWidget):
     def shutdown(self) -> None:
         """Stop scheduling work and discard results after dock teardown."""
         self._closing = True
+        self._cancel_job()
+        self.arbor_snapshot = self._arbor_result = None
         self._timer.stop()
         if self._worker is not None:
             self._worker.cancel()
+
+    def install_arbor_panel(self, panel):
+        """Optional panel provided by the arbor detector."""
+        self.views.addTab(panel, "Arbors")
+
+    def _update_arbor_snapshot(self, selections):
+        report = self._report
+        details = report.details if report else None
+        previous = self.arbor_snapshot
+        snapshot = None
+        if details and details.metadata:
+            if previous is not None and previous.selections == selections:
+                return
+            self._arbor_revision += 1
+            snapshot = ArborSnapshot(
+                details.source.resolve(),
+                details.metadata.source,
+                details.metadata.atlas,
+                previous.atlas if previous else details.atlas,
+                self._arbor_revision,
+                report.cohort_file_ids,
+                frozenset(node.region_id for node in report.nodes if node.direct),
+                report.split_laterality,
+                selections,
+            )
+        elif previous is None:
+            return
+        if self._job_destination is not None:
+            self._cancel_job()
+        self.arbor_snapshot = snapshot
+        self._arbor_result = None
+        self.arbor_snapshot_changed.emit(snapshot)
+
+    def set_arbor_result(self, result):
+        if self._closing:
+            return False
+        if result is not None:
+            if self.arbor_snapshot is None or result.snapshot != self.arbor_snapshot:
+                return False
+            result.run.validate(
+                self.arbor_snapshot,
+                result.run.method_version,
+                result.run.parameters_json,
+            )
+        if self._job_destination is not None:
+            self._cancel_job()
+        self._arbor_result = result
+        return True
+
+    def _region_changed(self):
+        if self._job_destination is None and self._job is not None:
+            self._cancel_job()
+        self.segments.set_data(None, "Select a total to inspect its segments.")
+        self.segments_button.setEnabled(
+            self.regions.selected() is not None and self._job is None
+        )
+
+    def _show_segments(self):
+        import pyarrow as pa
+
+        self.invalidate()
+        selected = self.regions.selected()
+        if not selected or self._report is None:
+            return
+        report = self._report
+        details = report.details
+
+        def reconstruct(connection, cancelled):
+            details.check_inputs()
+            parts = stream_segments(
+                connection,
+                details.source,
+                details.atlas,
+                report.split_laterality,
+                details.regions,
+                cancelled,
+                file_id=selected["file_id"],
+            )
+            rows = [
+                asdict(part)
+                for part in parts
+                if part.region_id == selected["region_id"]
+                and part.laterality == selected["laterality"]
+            ]
+            details.check_inputs()
+            return pa.Table.from_pylist(rows)
+
+        self._start_job(reconstruct, None)
+
+    def _choose_export(self):
+        self.invalidate()
+        if self._report is None:
+            return
+        report = self._report
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export Report",
+            "region_report.xlsx",
+            "Excel workbook (*.xlsx);;CSV and JSON (*.zip)",
+        )
+        if not path or self._report is not report:
+            return
+        destination = Path(path)
+        if not destination.suffix:
+            destination = destination.with_suffix(
+                ".zip" if "*.zip" in selected_filter else ".xlsx"
+            )
+        self._export(destination)
+
+    def _export(self, destination):
+        self.invalidate()
+        report = self._report
+        if not report or not report.details:
+            return
+        scope = self.cohort_combo.currentText()
+        arbors = self._arbor_result
+
+        def export(connection, cancelled):
+            return stage_export(
+                connection, report, destination, scope, arbors, cancelled
+            )
+
+        self._start_job(export, destination)
+
+    def _start_job(self, operation, destination):
+        self._cancel_job()
+        self._job_serial += 1
+        job = _DetailJob(self._job_serial, operation)
+        self._job = job
+        self._job_destination = destination
+        self.cancel_button.setEnabled(True)
+        self.segments_button.setEnabled(False)
+        self.export_button.setEnabled(False)
+        self.job_status.setText(
+            "Exporting report…" if destination else "Reconstructing segments…"
+        )
+        thread = QThread()
+        _LIVE_REPORT_THREADS.add(thread)
+        thread.worker = job
+        job.moveToThread(thread)
+        thread.started.connect(job.run)
+        job.ready.connect(self._job_ready)
+        job.error.connect(self._job_error)
+        job.done.connect(job.deleteLater)
+        job.done.connect(thread.quit)
+        thread.finished.connect(lambda: _LIVE_REPORT_THREADS.discard(thread))
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    def _complete_job(self, message):
+        self._job = self._job_destination = None
+        self.job_status.setText(message)
+        self.cancel_button.setEnabled(False)
+        self.segments_button.setEnabled(self.regions.selected() is not None)
+        self.export_button.setEnabled(bool(self._report and self._report.details))
+
+    def _cancel_job(self):
+        if self._job is not None:
+            self._job_serial += 1
+            self._job.cancel()
+            self._complete_job("Cancelled.")
+
+    def _job_error(self, serial, message):
+        if serial == self._job_serial and not self._closing:
+            self._complete_job(f"Report operation failed: {message}")
+
+    def _job_ready(self, serial, value):
+        self.invalidate()
+        current = (
+            not self._closing
+            and serial == self._job_serial
+            and self._report is not None
+        )
+        try:
+            if isinstance(value, Path):
+                destination = self._job_destination
+                if publish_export(value, destination, self._report, current):
+                    self._complete_job(f"Exported {destination.name}")
+            elif current:
+                self.segments.set_data(value)
+                self._complete_job(f"{len(value):,} connected segments")
+        except (OSError, ValueError) as exc:
+            self._job_error(serial, str(exc))

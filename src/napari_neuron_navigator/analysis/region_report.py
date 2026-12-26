@@ -9,8 +9,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .report_details import ReportDetails
 
 import duckdb
 import pyarrow as pa
@@ -27,6 +30,11 @@ REPORT_COLUMNS = (
     "Mean cable per cohort neuron (mm)",
     "Neurons with termini (%)",
     "Total termini",
+    "Neurite nodes",
+    "Neurons with termini",
+    "Mean cable per contributing neuron (mm)",
+    "Cable-only neurons",
+    "Region ID",
 )
 
 
@@ -39,6 +47,10 @@ class RegionReportMeasurements:
     mean_cable_per_cohort_neuron_mm: float
     neurons_with_termini_percent: float
     total_termini: int
+    node_count: int
+    neurons_with_termini: int
+    mean_cable_per_contributing_neuron_mm: float
+    cable_only_neurons: int
 
     def values(self) -> tuple[int | float, ...]:
         """Return the numeric cells in report column order."""
@@ -49,6 +61,10 @@ class RegionReportMeasurements:
             self.mean_cable_per_cohort_neuron_mm,
             self.neurons_with_termini_percent,
             self.total_termini,
+            self.node_count,
+            self.neurons_with_termini,
+            self.mean_cable_per_contributing_neuron_mm,
+            self.cable_only_neurons,
         )
 
 
@@ -98,6 +114,7 @@ class RegionReport:
     # Before exclusions, so excluded branches remain available to uncheck.
     available_region_ids: frozenset[int]
     split_laterality: bool
+    details: ReportDetails | None = field(default=None, compare=False, repr=False)
 
     @property
     def cohort_count(self) -> int:
@@ -236,15 +253,24 @@ def aggregate_region_report(
                        p.cable_length_um, p.terminus_count
                 FROM retained p
                 JOIN _report_closure h ON h.direct_region_id = p.region_id
+            ), by_file AS (
+                SELECT is_aggregate, region_id, laterality, file_id,
+                       sum(node_count) AS node_count,
+                       sum(cable_length_um) AS cable_length_um,
+                       sum(terminus_count) AS terminus_count
+                FROM allocations
+                GROUP BY is_aggregate, region_id, laterality, file_id
             )
             SELECT is_aggregate, region_id, laterality,
-                   count(DISTINCT file_id)::BIGINT AS neurons_present,
+                   count(*)::BIGINT AS neurons_present,
                    sum(cable_length_um)::DOUBLE AS cable_um,
-                   count(DISTINCT file_id) FILTER (
+                   count(*) FILTER (
                        WHERE terminus_count > 0
                    )::BIGINT AS neurons_with_termini,
-                   sum(terminus_count)::BIGINT AS termini
-            FROM allocations
+                   sum(terminus_count)::BIGINT AS termini,
+                   sum(node_count)::BIGINT AS nodes,
+                   count(*) FILTER (WHERE node_count = 0 AND cable_length_um > 0) AS cable_only
+            FROM by_file
             GROUP BY is_aggregate, region_id, laterality
             ORDER BY region_id, laterality
         """).fetchall()
@@ -271,7 +297,17 @@ def aggregate_region_report(
     direct: dict[int, list[RegionReportMeasurements]] = defaultdict(list)
     aggregate: dict[int, list[RegionReportMeasurements]] = defaultdict(list)
     count = len(cohort)
-    for is_aggregate, region_id, side, present, cable_um, with_termini, termini in rows:
+    for (
+        is_aggregate,
+        region_id,
+        side,
+        present,
+        cable_um,
+        with_termini,
+        termini,
+        node_count,
+        cable_only,
+    ) in rows:
         cable_mm = float(cable_um) / 1000.0
         values = RegionReportMeasurements(
             laterality=str(side),
@@ -281,6 +317,10 @@ def aggregate_region_report(
             mean_cable_per_cohort_neuron_mm=cable_mm / count,
             neurons_with_termini_percent=100.0 * int(with_termini) / count,
             total_termini=int(termini),
+            node_count=int(node_count),
+            neurons_with_termini=int(with_termini),
+            mean_cable_per_contributing_neuron_mm=cable_mm / int(present),
+            cable_only_neurons=int(cable_only),
         )
         (aggregate if is_aggregate else direct)[int(region_id)].append(values)
 

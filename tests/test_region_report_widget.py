@@ -118,7 +118,7 @@ def test_split_adds_laterality_and_separates_side_metrics(
         connection, structures=structures, file_ids=cohort, split_laterality=True
     )
     widget._accept_report(widget._generation, split)
-    assert widget.tree.columnCount() == 8
+    assert widget.tree.columnCount() == len(REPORT_COLUMNS) + 1
     assert widget.tree.headerItem().text(1) == "Laterality"
     assert widget.tree.sortColumn() == 3
     contra = _item(widget.tree, 11, "contralateral")
@@ -463,4 +463,120 @@ def test_background_report_tracks_latest_cohort_and_stops_cleanly(
         widget.shutdown()
         widget.close()
         widget.deleteLater()
+        qt_app.processEvents()
+
+
+def _await_report(qt_app, predicate):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        qt_app.processEvents()
+        if predicate():
+            return
+        time.sleep(0.01)
+    pytest.fail("Report operation timed out")
+
+
+def test_missing_profile_still_reports_missing_and_multiple_somas(
+    qt_app, profile_atlas, tmp_path
+):
+    from zipfile import ZipFile
+
+    from napari_neuron_navigator.widgets.region_report import RegionReportWidget
+
+    source = tmp_path / "invalid.parquet"
+    frame = _write_source(source)
+    ids = list(frame.file_id.unique())
+    frame.loc[frame.file_id == ids[0], "type"] = 0
+    frame.loc[frame.file_id == ids[1], "type"] = 1
+    frame.drop(columns="radius").to_parquet(source, index=False)
+    widget = RegionReportWidget(lambda scope: ids)
+    try:
+        widget.set_context(source, profile_atlas)
+        widget.section.set_expanded(True)
+        _await_report(
+            qt_app, lambda: widget._report is not None and widget._worker is None
+        )
+        assert "Build Regional Profile" in widget.status.text()
+        assert widget.arbor_snapshot is None
+        assert widget.regions.data is None and widget.whole.data is None
+        assert widget.somas.data["soma_status"].to_pylist() == ["missing", "multiple"]
+        assert widget.somas.data["soma_node_count"].to_pylist() == [0, 3]
+        assert widget.somas.data["region_id"].null_count == 2
+        assert not widget.tag_button.isEnabled()
+        destination = tmp_path / "somas.zip"
+        widget._export(destination)
+        _await_report(qt_app, lambda: widget._job is None)
+        with ZipFile(destination) as archive:
+            assert set(archive.namelist()) == {
+                "Somas.csv",
+                "SomaRegions.csv",
+                "Metadata.json",
+            }
+            assert b"No regional profile" in archive.read("Metadata.json")
+    finally:
+        widget.shutdown()
+        widget.close()
+        qt_app.processEvents()
+
+
+def test_linked_segments_arbor_selection_and_stale_export(
+    qt_app, profile_atlas, tmp_path
+):
+    from napari_neuron_navigator.widgets.region_report import RegionReportWidget
+    from tests.arbor_report_fixture import ExampleArbors
+
+    source = tmp_path / "source.parquet"
+    frame = _write_source(source)
+    ids = list(frame.file_id.unique())
+    build_region_profile(source, profile_atlas)
+    widget = RegionReportWidget(lambda scope: ids)
+    try:
+        widget.set_context(source, profile_atlas)
+        widget.section.set_expanded(True)
+        _await_report(
+            qt_app, lambda: widget._report is not None and widget._worker is None
+        )
+        assert [widget.views.tabText(i) for i in range(4)] == [
+            "Region Summary",
+            "Somas",
+            "Neuron Regions",
+            "Whole Neurons",
+        ]
+        snapshot = widget.arbor_snapshot
+        assert snapshot.selected_buckets() == {(11, "combined")}
+        assert widget.set_arbor_result(ExampleArbors(snapshot))
+        _item(widget.tree, 11).setSelected(True)
+        assert widget._arbor_result is None
+        assert not widget.set_arbor_result(ExampleArbors(snapshot))
+        assert widget.arbor_snapshot.selections
+        widget.regions.table.selectRow(0)
+        widget.segments_button.click()
+        _await_report(qt_app, lambda: widget._job is None)
+        assert widget.segments.data["terminus_count"].to_pylist() == [1]
+        destination = tmp_path / "report.xlsx"
+        destination.write_bytes(b"previous")
+        widget._export(destination)
+        widget.tree.clearSelection()
+        assert widget._job is None
+        assert destination.read_bytes() == b"previous"
+        assert not widget.set_arbor_result(ExampleArbors(snapshot))
+        widget._export(destination)
+        widget.cancel_button.click()
+        _await_report(
+            qt_app,
+            lambda: (
+                not importlib.import_module(
+                    "napari_neuron_navigator.widgets.region_report"
+                )._LIVE_REPORT_THREADS
+            ),
+        )
+        assert destination.read_bytes() == b"previous"
+        assert not list(tmp_path.glob(".region-report-*"))
+        ids.clear()
+        widget.invalidate()
+        assert widget.arbor_snapshot is None
+        assert not widget.export_button.isEnabled()
+    finally:
+        widget.shutdown()
+        widget.close()
         qt_app.processEvents()

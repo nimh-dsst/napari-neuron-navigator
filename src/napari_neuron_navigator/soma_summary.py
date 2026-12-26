@@ -140,3 +140,165 @@ def format_soma_hemisphere_summary(summary: SomaHemisphereSummary) -> str:
         )
 
     return "\n".join(lines)
+
+
+def cohort_somas(connection, source_path, file_ids, atlas, cancelled=lambda: False):
+    """Report anatomical soma lookup separately from the stored node assignment.
+
+    Count attachments against every child in the file. Multiple soma records
+    have no unique position, size or number of primary neurites.
+    """
+    import math
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from .analysis.neuron_segments import check_cancel
+
+    columns = pq.read_schema(source_path).names
+    display = ", ".join(
+        f"min(cast({name} as varchar)) as {name}"
+        if name in columns
+        else f"NULL::VARCHAR AS {name}"
+        for name in ("subject", "neuron_id")
+    )
+    radius = "try_cast(radius AS DOUBLE)" if "radius" in columns else "NULL::DOUBLE"
+    region = "region_id" if "region_id" in columns else "NULL::INTEGER"
+    # A soma-only input can lack parent references. Keep its position
+    # available, and leave attachment counts undefined in that case.
+    node = "node_id" if "node_id" in columns else "NULL::BIGINT"
+    parent_column = "parent_id" if "parent_id" in columns else "NULL::BIGINT"
+    child_parent = "p.parent_id" if "parent_id" in columns else "NULL::BIGINT"
+    connection.register(
+        "_soma_ids", pa.table({"file_id": pa.array(file_ids, pa.string())})
+    )
+    try:
+        data = (
+            connection.sql(
+                f"""
+            WITH summary AS (
+                SELECT file_id, {display}, count(*) AS source_rows,
+                    count(*) FILTER (WHERE type=1) AS soma_node_count,
+                    min({node}) FILTER (WHERE type=1) AS soma_node_id,
+                    min({parent_column}) FILTER (WHERE type=1) AS soma_parent,
+                    min({region}) FILTER (WHERE type=1) AS source_region_id,
+                    min(x) FILTER (WHERE type=1) AS x_um,
+                    min(y) FILTER (WHERE type=1) AS y_um,
+                    min(z) FILTER (WHERE type=1) AS z_um,
+                    min({radius}) FILTER (WHERE type=1) AS radius_raw
+                FROM read_parquet(?) JOIN _soma_ids USING (file_id)
+                GROUP BY file_id
+            ), attachments AS (
+                SELECT p.file_id, count(*) AS primary_neurite_count
+                FROM read_parquet(?) p JOIN summary s
+                    ON s.file_id=p.file_id AND s.soma_node_id={child_parent}
+                WHERE s.soma_node_count=1 AND p.type<>1
+                GROUP BY p.file_id
+            )
+            SELECT * FROM _soma_ids LEFT JOIN summary USING (file_id)
+                LEFT JOIN attachments USING (file_id) ORDER BY file_id
+        """,
+                params=[str(source_path), str(source_path)],
+            )
+            .to_arrow_table()
+            .to_pylist()
+        )
+    finally:
+        connection.unregister("_soma_ids")
+
+    for row in data:
+        check_cancel(cancelled)
+        count = row["soma_node_count"] or 0
+        row["soma_node_count"] = count
+        exists = row.pop("source_rows")
+        parent = row.pop("soma_parent")
+        row.update(
+            region_id=None,
+            acronym=None,
+            region_name=None,
+            hemisphere="unknown",
+            mapping_status="unavailable",
+            diameter_raw=None,
+            radius_reason=None,
+            topology_reason=None,
+        )
+        if count != 1:
+            row["soma_status"] = (
+                ("multiple" if count else "missing") if exists else "file missing"
+            )
+            for key in (
+                "soma_node_id",
+                "source_region_id",
+                "radius_raw",
+                "primary_neurite_count",
+                "x_um",
+                "y_um",
+                "z_um",
+            ):
+                row[key] = None
+            row["radius_reason"] = row["topology_reason"] = "No unique soma"
+            continue
+        if row["soma_node_id"] is None or parent is None:
+            row["topology_reason"] = "Missing node or parent ID"
+            row["primary_neurite_count"] = None
+        else:
+            row["primary_neurite_count"] = row["primary_neurite_count"] or 0
+        radius_value = row["radius_raw"]
+        if radius_value is None or not math.isfinite(radius_value) or radius_value < 0:
+            row["radius_reason"] = "Missing or invalid source radius"
+            row["radius_raw"] = None
+        else:
+            row["diameter_raw"] = 2 * radius_value
+        coords = tuple(row[key] for key in ("x_um", "y_um", "z_um"))
+        if any(v is None or not math.isfinite(v) for v in coords):
+            row["soma_status"] = "invalid coordinates"
+            for key in ("x_um", "y_um", "z_um"):
+                row[key] = None
+            continue
+        voxel = tuple(
+            math.floor(v / spacing)
+            for v, spacing in zip(coords, atlas.resolution_um, strict=True)
+        )
+        inside = all(0 <= i < n for i, n in zip(voxel, atlas.shape, strict=True))
+        label = int(atlas.annotation[voxel]) if inside else 0
+        row["region_id"] = label
+        entry = atlas.structures.get(label)
+        if label and entry is not None:
+            row["acronym"] = entry.get("acronym", "")
+            row["region_name"] = entry.get("name", f"Region {label}")
+            row["soma_status"] = "mapped"
+        else:
+            row["soma_status"] = "unmapped"
+            row["region_name"] = (
+                "Outside / unmapped" if not label else "Unknown atlas ID"
+            )
+        if parent is not None and parent != -1:
+            row["soma_status"] = "invalid soma root"
+        if row["source_region_id"] is not None:
+            row["mapping_status"] = (
+                "agrees" if label == row["source_region_id"] else "discrepancy"
+            )
+        if inside:
+            lr = coords[atlas.left_right_axis]
+            code = (
+                atlas.lower_hemisphere_code
+                if lr < atlas.midline_um
+                else atlas.upper_hemisphere_code
+            )
+            row["hemisphere"] = (
+                "midline"
+                if lr == atlas.midline_um
+                else {1: "left", 2: "right"}.get(code, "unknown")
+            )
+    table = pa.Table.from_pylist(data)
+    first = [
+        "file_id",
+        "soma_status",
+        "region_id",
+        "acronym",
+        "region_name",
+        "source_region_id",
+        "mapping_status",
+        "hemisphere",
+    ]
+    return table.select(first + [key for key in table.column_names if key not in first])
